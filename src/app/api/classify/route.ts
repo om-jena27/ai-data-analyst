@@ -19,6 +19,12 @@ export async function POST(req: NextRequest) {
     if (dataUrlMatch) {
       mimeType = dataUrlMatch[1];
       base64Data = dataUrlMatch[2];
+    } else {
+      const utf8Match = image.match(/^data:([a-zA-Z0-9\/\-+.]+);utf8,(.+)$/);
+      if (utf8Match) {
+        mimeType = utf8Match[1];
+        base64Data = Buffer.from(decodeURIComponent(utf8Match[2]), 'utf-8').toString('base64');
+      }
     }
 
     if (!activeApiKey) {

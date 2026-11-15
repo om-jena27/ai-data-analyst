@@ -25,7 +25,7 @@ const sampleMedicalScanSvg = `
   <rect width="600" height="600" fill="#020617"/>
 
   <!-- Clinical DICOM HUD overlays -->
-  <text x="25" y="35" fill="#38bdf8" font-family="monospace" font-size="12" font-weight="bold">ST. JUDE RADIOLOGY • DICOM 3.0</text>
+  <text x="25" y="35" fill="#38bdf8" font-family="monospace" font-size="12" font-weight="bold">ST. JUDE RADIOLOGY | DICOM 3.0</text>
   <text x="25" y="55" fill="#94a3b8" font-family="monospace" font-size="10">STUDY: CHEST_PA_PORTABLE</text>
   <text x="25" y="70" fill="#64748b" font-family="monospace" font-size="10">KV: 120 | MAS: 3.2 | EXP: 14MS</text>
   <text x="540" y="35" fill="#38bdf8" font-family="monospace" font-size="14" font-weight="bold">R</text>
@@ -234,7 +234,7 @@ const sampleSatelliteSvg = `
   <line x1="300" y1="100" x2="300" y2="500" stroke="#ffffff" stroke-width="1" stroke-dasharray="4" opacity="0.3"/>
   <line x1="100" y1="300" x2="500" y2="300" stroke="#ffffff" stroke-width="1" stroke-dasharray="4" opacity="0.3"/>
   
-  <text x="25" y="580" fill="#ffffff" font-family="monospace" font-size="11" opacity="0.9">SENTINEL-2 • BAND 8/4/3 • LAT: 37.77° N, LON: 122.41° W</text>
+  <text x="25" y="580" fill="#ffffff" font-family="monospace" font-size="11" opacity="0.9">SENTINEL-2 | BAND 8/4/3 | LAT: 37.77 N, LON: 122.41 W</text>
 </svg>
 `;
 
@@ -249,7 +249,7 @@ export interface SampleClassificationItem {
 
 function svgToDataUrl(svg: string): string {
   const clean = svg.trim();
-  return `data:image/svg+xml;base64,${typeof window !== 'undefined' ? btoa(clean) : Buffer.from(clean).toString('base64')}`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(clean)}`;
 }
 
 export const SAMPLE_CLASSIFICATION_IMAGES: SampleClassificationItem[] = [
