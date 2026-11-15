@@ -9,6 +9,8 @@
 ## ✨ Features
 
 - ⚡ **Multi-Format Heavy Dataset Parser**: Seamlessly parses CSV, Excel (.xlsx, .xls), and JSON files entirely on the client side with instant statistical summaries.
+- 🏷️ **AI Image Classification Studio**: Multi-domain visual classification across Healthcare, Commercial Documents, E-Commerce, Geospatial Satellite, and Data Visualizations with calibrated Top-5 probability distributions, visual diagnostics (contrast, brightness, edge complexity), dominant color palettes, and semantic tag clouds.
+- 🖼️ **Multimodal Vision Studio**: OCR and intelligent chart digitization extracting numbers, data tables, and dynamic Recharts from chart screenshots, invoices, and table photos.
 - 📊 **8 Automated Dynamic Visualizations**: Automatically generates Bar, Line, Area, Pie/Doughnut, Scatter, Radar, and Composed charts using Recharts with glassmorphism tooltips.
 - 👆 **Interactive Cross-Filtering**: Click any bar, pie slice, or data point on any chart to dynamically filter all other dashboard charts, KPI summary cards, correlation heatmaps, and data tables.
 - 🧹 **Automated Data Cleaning Suite**: Interactive modal allowing users to:

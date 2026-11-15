@@ -4,17 +4,20 @@ import React, { useState } from 'react';
 import { useData } from '@/context/DataContext';
 import { ThemeToggle } from './ThemeToggle';
 import { ApiKeyModal } from './ApiKeyModal';
-import { BrainCircuit, BarChart3, Table as TableIcon, MessageSquareText, Lightbulb, Key, Trash2, UploadCloud, Sparkles, FileImage, Globe } from 'lucide-react';
+import { BrainCircuit, BarChart3, Table as TableIcon, MessageSquareText, Lightbulb, Key, Trash2, UploadCloud, Sparkles, FileImage, Globe, Tag } from 'lucide-react';
 
 export const Navbar: React.FC = () => {
   const {
     currentDataset,
     activeImage,
+    activeClassification,
     activeTab,
     setActiveTab,
     clearDataset,
     clearActiveImage,
+    clearClassification,
     uploadFile,
+    uploadClassificationFile,
     customApiKey,
     customApiProvider,
     setIsCleaningModalOpen,
@@ -31,9 +34,18 @@ export const Navbar: React.FC = () => {
     }
   };
 
+  const handleNavClassifyChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files.length > 0) {
+      const file = e.target.files[0];
+      await uploadClassificationFile(file);
+      e.target.value = '';
+    }
+  };
+
   const handleReset = () => {
     clearDataset();
     clearActiveImage();
+    clearClassification();
   };
 
   return (
@@ -42,7 +54,7 @@ export const Navbar: React.FC = () => {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
           
           {/* Brand Logo */}
-          <div className="flex items-center gap-3 cursor-pointer" onClick={() => activeImage ? setActiveTab('vision') : currentDataset ? setActiveTab('dashboard') : handleReset()}>
+          <div className="flex items-center gap-3 cursor-pointer" onClick={() => activeClassification ? setActiveTab('classifier') : activeImage ? setActiveTab('vision') : currentDataset ? setActiveTab('dashboard') : handleReset()}>
             <div className="relative p-2.5 rounded-xl bg-gradient-to-tr from-cyan-500 via-violet-600 to-emerald-400 text-slate-950 shadow-glow-cyan">
               <BrainCircuit className="w-6 h-6 text-white" />
             </div>
@@ -56,13 +68,13 @@ export const Navbar: React.FC = () => {
                 </span>
               </div>
               <p className="text-[11px] text-slate-600 dark:text-slate-400 font-medium hidden sm:block">
-                Datasets & Vision AI Chart Intelligence
+                Datasets & Multimodal Vision & Image Classification
               </p>
             </div>
           </div>
 
-          {/* Tab Navigation (If dataset or image active) */}
-          {(currentDataset || activeImage) && (
+          {/* Tab Navigation (If dataset, image or classification active) */}
+          {(currentDataset || activeImage || activeClassification) && (
             <nav className="hidden md:flex items-center p-1 rounded-xl bg-slate-200/60 dark:bg-slate-900/60 border border-slate-300/50 dark:border-white/10 backdrop-blur-md">
               {currentDataset && (
                 <>
@@ -129,6 +141,20 @@ export const Navbar: React.FC = () => {
                   <span>Vision Studio</span>
                 </button>
               )}
+
+              {activeClassification && (
+                <button
+                  onClick={() => setActiveTab('classifier')}
+                  className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all duration-200 ${
+                    activeTab === 'classifier'
+                      ? 'bg-white dark:bg-slate-800 text-cyan-600 dark:text-cyan-400 shadow-sm border border-slate-200/80 dark:border-cyan-500/30'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Tag className="w-4 h-4 text-cyan-400" />
+                  <span>Classifier</span>
+                </button>
+              )}
             </nav>
           )}
 
@@ -143,6 +169,23 @@ export const Navbar: React.FC = () => {
               <Globe className="w-4 h-4" />
               <span className="hidden sm:inline">Connect</span>
             </button>
+
+            {/* Quick Classify Upload Button */}
+            <label
+              htmlFor="nav-classify-upload-input"
+              className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold cursor-pointer rounded-xl bg-violet-500/10 hover:bg-violet-500/20 text-violet-700 dark:text-violet-400 border border-violet-500/30 transition"
+              title="Classify Any Image"
+            >
+              <input
+                id="nav-classify-upload-input"
+                type="file"
+                onChange={handleNavClassifyChange}
+                accept=".png,.jpg,.jpeg,.webp,.svg,.bmp"
+                className="sr-only"
+              />
+              <Tag className="w-4 h-4" />
+              <span className="hidden sm:inline">Classify</span>
+            </label>
 
             {/* Native Label for Direct File Selection */}
             <label
@@ -183,7 +226,7 @@ export const Navbar: React.FC = () => {
               </>
             )}
 
-            {(currentDataset || activeImage) && (
+            {(currentDataset || activeImage || activeClassification) && (
               <button
                 onClick={handleReset}
                 title="Reset Workspace"

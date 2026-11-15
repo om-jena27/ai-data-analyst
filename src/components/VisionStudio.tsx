@@ -27,7 +27,8 @@ import {
   Send,
   Loader2,
   Bot,
-  User
+  User,
+  Tag
 } from 'lucide-react';
 import { DynamicChartData } from '@/lib/types';
 
@@ -52,6 +53,7 @@ export const VisionStudio: React.FC = () => {
     imageChatHistory,
     sendImageChatMessage,
     isAnalyzingImage,
+    classifyExistingImage,
     customApiKey,
     customApiProvider,
     uploadFile
@@ -142,6 +144,15 @@ export const VisionStudio: React.FC = () => {
               <span>Export CSV</span>
             </button>
           )}
+
+          <button
+            onClick={classifyExistingImage}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-violet-500/10 hover:bg-violet-500/20 border border-violet-500/30 text-violet-700 dark:text-violet-300 text-xs font-semibold transition"
+            title="Classify image domain, category, and visual features"
+          >
+            <Tag className="w-3.5 h-3.5 text-violet-400" />
+            <span>Classify Image</span>
+          </button>
 
           <label
             htmlFor="vision-upload-another-input"

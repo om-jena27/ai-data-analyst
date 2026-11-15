@@ -2,14 +2,14 @@
 
 import React, { useState } from 'react';
 import { useData } from '@/context/DataContext';
-import { UploadCloud, FileSpreadsheet, FileJson, Sparkles, Loader2, FolderOpen, FileImage } from 'lucide-react';
+import { UploadCloud, FileSpreadsheet, FileJson, Sparkles, Loader2, FolderOpen, FileImage, Tag } from 'lucide-react';
 import { GlassCard } from './GlassCard';
 
 export const FileUploader: React.FC = () => {
-  const { uploadFile, isAnalyzing, isAnalyzingImage, error, setError } = useData();
+  const { uploadFile, uploadClassificationFile, isAnalyzing, isAnalyzingImage, isClassifyingImage, error, setError } = useData();
   const [isDragOver, setIsDragOver] = useState(false);
 
-  const isBusy = isAnalyzing || isAnalyzingImage;
+  const isBusy = isAnalyzing || isAnalyzingImage || isClassifyingImage;
 
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
@@ -38,6 +38,15 @@ export const FileUploader: React.FC = () => {
     }
   };
 
+  const handleClassifyFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files.length > 0) {
+      const file = e.target.files[0];
+      setError(null);
+      await uploadClassificationFile(file);
+      e.target.value = '';
+    }
+  };
+
   const processSelectedFile = async (file: File) => {
     setError(null);
     await uploadFile(file);
@@ -45,23 +54,30 @@ export const FileUploader: React.FC = () => {
 
   return (
     <GlassCard glow="cyan" className="p-8 text-center max-w-2xl mx-auto border-dashed border-2">
-      <label
-        htmlFor="main-dataset-upload-input"
+      <div
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
-        className={`block cursor-pointer p-8 rounded-2xl transition-all duration-300 ${
+        className={`block p-6 rounded-2xl transition-all duration-300 ${
           isDragOver
             ? 'bg-cyan-500/10 border-cyan-400 scale-[1.01]'
             : 'hover:bg-slate-500/5'
         }`}
       >
-        {/* Native Hidden Input linked by ID */}
+        {/* Native Hidden Inputs */}
         <input
           id="main-dataset-upload-input"
           type="file"
           onChange={handleFileChange}
-          accept=".csv,.xlsx,.xls,.json,.png,.jpg,.jpeg,.webp"
+          accept=".csv,.xlsx,.xls,.json,.png,.jpg,.jpeg,.webp,.svg,.bmp"
+          className="sr-only"
+        />
+
+        <input
+          id="main-classify-upload-input"
+          type="file"
+          onChange={handleClassifyFileChange}
+          accept=".png,.jpg,.jpeg,.webp,.svg,.bmp"
           className="sr-only"
         />
 
@@ -76,23 +92,36 @@ export const FileUploader: React.FC = () => {
         </div>
 
         <h3 className="text-xl font-extrabold text-slate-900 dark:text-white mb-2">
-          {isAnalyzingImage
+          {isClassifyingImage
+            ? 'Classifying Visual Patterns & Hierarchy...'
+            : isAnalyzingImage
             ? 'Analyzing Visual Data & Extracting Charts...'
             : isAnalyzing
             ? 'Analyzing Heavy Dataset...'
-            : 'Upload Dataset or Image for Instant AI Analysis'}
+            : 'Upload Dataset, Chart, or Image for AI Analysis'}
         </h3>
 
         <p className="text-xs text-slate-600 dark:text-slate-400 max-w-md mx-auto mb-6 leading-relaxed">
-          Drag & drop your files here, or click anywhere inside to browse. Supports <b>CSV</b>, <b>Excel (.xlsx)</b>, <b>JSON</b>, and <b>Chart/Table Images (PNG, JPG, WebP)</b>.
+          Drag & drop your files here, or choose an analysis workflow below. Supports <b>CSV, Excel, JSON</b>, and <b>All Images (PNG, JPG, WebP, SVG)</b>.
         </p>
 
-        {/* Action Button */}
-        <div className="mb-6 flex justify-center">
-          <span className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-cyan-400 to-teal-300 hover:from-cyan-300 hover:to-teal-200 text-slate-950 font-bold text-xs shadow-glow-cyan transition duration-200">
+        {/* Action Buttons */}
+        <div className="mb-6 flex flex-wrap items-center justify-center gap-3">
+          <label
+            htmlFor="main-dataset-upload-input"
+            className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-gradient-to-r from-cyan-400 to-teal-300 hover:from-cyan-300 hover:to-teal-200 text-slate-950 font-bold text-xs shadow-glow-cyan transition duration-200 cursor-pointer"
+          >
             <FolderOpen className="w-4 h-4" />
-            <span>Select File From Computer</span>
-          </span>
+            <span>Select File / Dataset</span>
+          </label>
+
+          <label
+            htmlFor="main-classify-upload-input"
+            className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-gradient-to-r from-violet-600 via-indigo-600 to-cyan-500 hover:opacity-95 text-white font-bold text-xs shadow-md transition duration-200 cursor-pointer"
+          >
+            <Tag className="w-4 h-4 text-cyan-300" />
+            <span>Classify Image (AI Vision)</span>
+          </label>
         </div>
 
         {/* Supported Format Pills */}
@@ -104,17 +133,17 @@ export const FileUploader: React.FC = () => {
 
           <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-300 dark:border-slate-700">
             <FileImage className="w-4 h-4 text-cyan-400" />
-            <span>Chart Images (Vision AI)</span>
+            <span>Vision OCR</span>
           </div>
 
           <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-300 dark:border-slate-700">
-            <FileJson className="w-4 h-4 text-violet-400" />
-            <span>JSON</span>
+            <Tag className="w-4 h-4 text-violet-400" />
+            <span>Image Classification</span>
           </div>
 
           <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-300 dark:border-slate-700">
             <Sparkles className="w-4 h-4 text-amber-400" />
-            <span>50MB+ Fast Engine</span>
+            <span>Zero-Latency Engine</span>
           </div>
         </div>
 
@@ -123,7 +152,7 @@ export const FileUploader: React.FC = () => {
             {error}
           </div>
         )}
-      </label>
+      </div>
     </GlassCard>
   );
 };

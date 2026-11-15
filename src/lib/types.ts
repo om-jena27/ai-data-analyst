@@ -100,7 +100,7 @@ export interface DataFilterState {
   searchTerm?: string;
 }
 
-export type AppTab = 'dashboard' | 'table' | 'chat' | 'insights' | 'vision';
+export type AppTab = 'dashboard' | 'table' | 'chat' | 'insights' | 'vision' | 'classifier';
 
 export interface ExtractedImageMetric {
   label: string;
@@ -131,4 +131,38 @@ export interface ImageAnalysisResult {
     format?: string;
   };
   providerUsed?: string;
+}
+
+export interface ClassificationPrediction {
+  label: string;
+  confidence: number; // percentage (e.g. 94.5)
+  category?: string;
+  description?: string;
+}
+
+export interface ImageClassificationResult {
+  id: string;
+  fileName: string;
+  fileSize: string;
+  imageUrl: string;
+  timestamp: string;
+  domain: string;
+  primaryCategory: string;
+  primarySubcategory: string;
+  confidenceScore: number;
+  topPredictions: ClassificationPrediction[];
+  tags: string[];
+  visualCharacteristics: {
+    dimensions: string;
+    aspectRatio: string;
+    brightness: 'Dark' | 'Balanced' | 'Vibrant' | 'High Brightness';
+    contrast: 'Soft' | 'Standard' | 'High Dynamic Range';
+    dominantColors: string[];
+    complexity: 'Minimalist' | 'Moderate' | 'Intricate';
+    edgeDensity?: number;
+  };
+  explanation: string;
+  potentialUseCases: string[];
+  recommendedActions: string[];
+  providerUsed: string;
 }

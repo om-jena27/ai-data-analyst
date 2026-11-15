@@ -6,6 +6,8 @@ import { parseUploadedFile, executeDataCleaning, exportToCsv, analyzeDataArray, 
 import { SAMPLE_DATASETS } from '@/lib/sampleData';
 import { analyzeImageFile, askImageQuestion } from '@/lib/imageAnalyzer';
 import { SAMPLE_IMAGES } from '@/lib/sampleImages';
+import { classifyImageFile, classifyImageDataUrl } from '@/lib/imageClassifier';
+import { SAMPLE_CLASSIFICATION_IMAGES } from '@/lib/sampleClassificationImages';
 import {
   ChatMessage,
   DatasetAnalysis,
@@ -13,7 +15,8 @@ import {
   CleaningAuditSummary,
   DataFilterState,
   AppTab,
-  ImageAnalysisResult
+  ImageAnalysisResult,
+  ImageClassificationResult
 } from '@/lib/types';
 
 interface DataContextType {
@@ -21,9 +24,11 @@ interface DataContextType {
   currentDataset: DatasetAnalysis | null;
   filteredDataset: DatasetAnalysis | null;
   activeImage: ImageAnalysisResult | null;
+  activeClassification: ImageClassificationResult | null;
   imageChatHistory: ChatMessage[];
   isAnalyzing: boolean;
   isAnalyzingImage: boolean;
+  isClassifyingImage: boolean;
   error: string | null;
   chatHistory: ChatMessage[];
   customApiKey: string;
@@ -43,6 +48,11 @@ interface DataContextType {
   setCustomApiModel: (model: string) => void;
   uploadFile: (file: File) => Promise<void>;
   uploadImageFile: (file: File) => Promise<void>;
+  uploadClassificationFile: (file: File) => Promise<void>;
+  loadSampleClassification: (sampleId?: string) => Promise<void>;
+  clearClassification: () => void;
+  convertImageToVisionStudio: () => Promise<void>;
+  classifyExistingImage: () => Promise<void>;
   connectRemoteUrl: (url: string) => Promise<void>;
   loadSampleDataset: (sampleId: string) => void;
   loadSampleImage: (sampleId?: string) => Promise<void>;
@@ -66,8 +76,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [originalDataset, setOriginalDataset] = useState<DatasetAnalysis | null>(null);
   const [currentDataset, setCurrentDataset] = useState<DatasetAnalysis | null>(null);
   const [activeImage, setActiveImage] = useState<ImageAnalysisResult | null>(null);
+  const [activeClassification, setActiveClassification] = useState<ImageClassificationResult | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [isAnalyzingImage, setIsAnalyzingImage] = useState<boolean>(false);
+  const [isClassifyingImage, setIsClassifyingImage] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [chatHistory, setChatHistory] = useState<ChatMessage[]>([]);
   const [imageChatHistory, setImageChatHistory] = useState<ChatMessage[]>([]);
@@ -102,6 +114,80 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const setCustomApiModel = (model: string) => {
     setCustomApiModelState(model);
     localStorage.setItem('ai_analyst_api_model', model);
+  };
+
+  const uploadClassificationFile = async (file: File) => {
+    setIsClassifyingImage(true);
+    setError(null);
+    try {
+      const result = await classifyImageFile(file, customApiKey, customApiProvider, customApiModel);
+      setActiveClassification(result);
+      setActiveTab('classifier');
+    } catch (err: any) {
+      console.error('Image Classification Error:', err);
+      setError(err.message || 'Failed to classify image');
+    } finally {
+      setIsClassifyingImage(false);
+    }
+  };
+
+  const loadSampleClassification = async (sampleId?: string) => {
+    const target = SAMPLE_CLASSIFICATION_IMAGES.find(s => s.id === sampleId) || SAMPLE_CLASSIFICATION_IMAGES[0];
+    if (target) {
+      setIsClassifyingImage(true);
+      setError(null);
+      try {
+        const result = await classifyImageDataUrl(target.dataUrl, `${target.name}.svg`, 'Preset Sample', customApiKey, customApiProvider, customApiModel);
+        setActiveClassification(result);
+        setActiveTab('classifier');
+      } catch (err: any) {
+        console.error('Failed to load sample classification:', err);
+        setError(err.message || 'Failed to load sample classification');
+      } finally {
+        setIsClassifyingImage(false);
+      }
+    }
+  };
+
+  const clearClassification = () => {
+    setActiveClassification(null);
+    if (activeImage) {
+      setActiveTab('vision');
+    } else if (currentDataset) {
+      setActiveTab('dashboard');
+    }
+  };
+
+  const convertImageToVisionStudio = async () => {
+    if (!activeClassification) return;
+    try {
+      setIsAnalyzingImage(true);
+      const res = await fetch(activeClassification.imageUrl);
+      const blob = await res.blob();
+      const file = new File([blob], activeClassification.fileName, { type: blob.type || 'image/png' });
+      await uploadImageFile(file);
+    } catch (err: any) {
+      console.error('Error opening image in vision studio:', err);
+      setError('Failed to transfer image to Vision Studio');
+    } finally {
+      setIsAnalyzingImage(false);
+    }
+  };
+
+  const classifyExistingImage = async () => {
+    if (!activeImage) return;
+    try {
+      setIsClassifyingImage(true);
+      const res = await fetch(activeImage.imageUrl);
+      const blob = await res.blob();
+      const file = new File([blob], activeImage.fileName, { type: blob.type || 'image/png' });
+      await uploadClassificationFile(file);
+    } catch (err: any) {
+      console.error('Error classifying existing active image:', err);
+      setError('Failed to classify current image');
+    } finally {
+      setIsClassifyingImage(false);
+    }
   };
 
   const uploadImageFile = async (file: File) => {
@@ -437,9 +523,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         currentDataset,
         filteredDataset,
         activeImage,
+        activeClassification,
         imageChatHistory,
         isAnalyzing,
         isAnalyzingImage,
+        isClassifyingImage,
         error,
         chatHistory,
         customApiKey,
@@ -459,6 +547,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setCustomApiModel,
         uploadFile,
         uploadImageFile,
+        uploadClassificationFile,
+        loadSampleClassification,
+        clearClassification,
+        convertImageToVisionStudio,
+        classifyExistingImage,
         connectRemoteUrl,
         loadSampleDataset,
         loadSampleImage,
