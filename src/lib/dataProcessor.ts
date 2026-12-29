@@ -7,7 +7,8 @@ import {
   DataCleaningOptions,
   CleaningAuditSummary,
   CorrelationCell,
-  CorrelationMatrix
+  CorrelationMatrix,
+  DataQualityReport
 } from './types';
 
 /**
@@ -251,6 +252,60 @@ function calculateQualityScore(columns: ColumnSummary[], totalRows: number): num
   return Math.max(0, Math.min(100, Math.round(rawScore)));
 }
 
+/** Exact duplicate-row key (type-tagged, missing normalised). Shared by cleaning + quality report. */
+export function duplicateRowKey(row: Record<string, any>): string {
+  return JSON.stringify(Object.keys(row).sort().map(k => [k, isMissingValue(row[k]) ? null : typeof row[k] + ':' + String(row[k]).trim()]));
+}
+
+export function countDuplicateRows(data: Record<string, any>[]): number {
+  const seen = new Set<string>();
+  let duplicates = 0;
+  data.forEach(row => {
+    const key = duplicateRowKey(row);
+    if (seen.has(key)) duplicates++;
+    else seen.add(key);
+  });
+  return duplicates;
+}
+
+/**
+ * Data quality report card data. Score formula is unchanged from
+ * calculateQualityScore (100 - avg missing % x 1.5, clamped 0-100);
+ * duplicates and IQR outliers are reported separately alongside it.
+ */
+export function buildDataQualityReport(analysis: DatasetAnalysis): DataQualityReport {
+  const { columns, rowCount, columnCount, qualityScore, data } = analysis;
+  const totalMissingCells = columns.reduce((acc, c) => acc + c.nullCount, 0);
+  const totalCells = rowCount * columnCount;
+  const avgMissingPercentage = columnCount
+    ? Number((columns.reduce((acc, c) => acc + c.nullPercentage, 0) / columnCount).toFixed(1))
+    : 0;
+  const duplicateRows = countDuplicateRows(data);
+  const totalOutliers = columns.reduce((acc, c) => acc + (c.outlierCount || 0), 0);
+  return {
+    score: qualityScore,
+    scoreExplanation: `Score = 100 - (average missing ${avgMissingPercentage}% per column x 1.5), clamped to 0-100. Duplicate rows and IQR outliers are counted below separately and do not change this score.`,
+    rowCount,
+    columnCount,
+    totalMissingCells,
+    totalCells,
+    avgMissingPercentage,
+    duplicateRows,
+    duplicatePercentage: rowCount ? Number(((duplicateRows / rowCount) * 100).toFixed(1)) : 0,
+    totalOutliers,
+    columns: columns.map(c => ({
+      name: c.name,
+      type: c.type,
+      missingCount: c.nullCount,
+      missingPercentage: c.nullPercentage,
+      validCount: rowCount - c.nullCount,
+      uniqueCount: c.uniqueCount,
+      outlierCount: c.outlierCount || 0,
+      status: c.nullPercentage > 15 ? 'poor' : c.nullPercentage > 0 || (c.outlierCount || 0) > 0 ? 'warning' : 'good'
+    }))
+  };
+}
+
 /**
  * Process Raw Array of Objects into DatasetAnalysis with memory-safe sampling
  */
@@ -423,7 +478,7 @@ export function executeDataCleaning(
     const deduplicatedRows: Record<string, any>[] = [];
 
     rows.forEach(row => {
-      const rowKey = JSON.stringify(Object.keys(row).sort().map(k => [k, isMissingValue(row[k]) ? null : typeof row[k] + ':' + String(row[k]).trim()]));
+      const rowKey = duplicateRowKey(row);
       if (!seen.has(rowKey)) {
         seen.add(rowKey);
         deduplicatedRows.push(row);
@@ -536,7 +591,7 @@ export function exportToCsv(data: Record<string, any>[], fileName: string) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.setAttribute('href', url);
-  link.setAttribute('download', fileName.endsWith('.csv') ? fileName : `${fileName}.csv`);
+  link.setAttribute('download', fileName.replace(/\.[^/.]+$/, '') + '.csv');
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);

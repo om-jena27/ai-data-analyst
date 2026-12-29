@@ -66,6 +66,33 @@ export interface ChatMessage {
     rows: any[][];
   };
   sqlQuery?: string;
+  /** Locally computed calculation proof: formula, rows used, missing excluded. */
+  proof?: string;
+}
+
+export interface ColumnQuality {
+  name: string;
+  type: ColumnType;
+  missingCount: number;
+  missingPercentage: number;
+  validCount: number;
+  uniqueCount: number;
+  outlierCount: number;
+  status: 'good' | 'warning' | 'poor';
+}
+
+export interface DataQualityReport {
+  score: number;
+  scoreExplanation: string;
+  rowCount: number;
+  columnCount: number;
+  totalMissingCells: number;
+  totalCells: number;
+  avgMissingPercentage: number;
+  duplicateRows: number;
+  duplicatePercentage: number;
+  totalOutliers: number;
+  columns: ColumnQuality[];
 }
 
 export interface DataCleaningOptions {

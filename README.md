@@ -23,6 +23,9 @@
 - 📈 **Pearson Correlation Heatmap**: Automatic pairwise statistical correlation matrix (-1.0 to +1.0) with positive (cyan) and inverse (rose) color indicators.
 - 🤖 **Conversational AI Intelligence**: Ask plain-English questions about your dataset powered by Google Gemini AI with intelligent fallback to local statistical heuristics.
 - 📥 **One-Click CSV Export**: Download cleaned and filtered data subsets directly to your machine.
+- 🛡️ **Data Quality Report Card**: Per-column missing %, valid rows, unique values and 1.5×IQR outliers, duplicate-row count, and the exact quality-score formula (100 − avg missing % × 1.5), with one-click recommended cleaning and before/after audit counts.
+- 🧾 **Calculation Proof**: Chat answers and the primary-metric KPI show the formula, rows used and missing values excluded (e.g. Average = sum / non-missing rows), computed locally from the full dataset.
+- ⬇️ **Cleaned CSV + Print/PDF**: Download a cleaned copy as CSV (duplicates removed, missing filled with median/top category, whitespace trimmed) or print the dashboard/insights as a PDF report.
 - 🌓 **Adaptive Light & Dark Glassmorphism UI**: Beautiful high-contrast interface optimized for both Light and Dark themes.
 
 ---

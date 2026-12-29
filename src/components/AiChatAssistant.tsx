@@ -127,6 +127,13 @@ export const AiChatAssistant: React.FC = () => {
                 {msg.text}
               </div>
 
+              {msg.proof && (
+                <div className="mt-2 rounded-lg bg-cyan-500/10 border border-cyan-500/25 px-3 py-2 text-[11px] leading-relaxed text-slate-700 dark:text-slate-300">
+                  <span className="font-bold text-cyan-700 dark:text-cyan-400">Calculation proof: </span>
+                  {msg.proof.replace(/^Proof:\s*/, '')}
+                </div>
+              )}
+
               {/* Render dynamic chart inside chat if available */}
               {msg.chart && (
                 <div className="mt-3">

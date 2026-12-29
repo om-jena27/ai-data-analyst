@@ -3,7 +3,8 @@
 import React from 'react';
 import { useData } from '@/context/DataContext';
 import { GlassCard } from './GlassCard';
-import { FileText, Database, Layers, ShieldCheck, AlertTriangle, TrendingUp, Sparkles, Hash, UploadCloud } from 'lucide-react';
+import { parseNumericValue } from '@/lib/dataProcessor';
+import { FileText, Database, Layers, ShieldCheck, AlertTriangle, TrendingUp, Sparkles, Hash, UploadCloud, Printer } from 'lucide-react';
 
 export const ExecutiveSummary: React.FC = () => {
   const { currentDataset, filteredDataset, setActiveTab, clearDataset, setIsCleaningModalOpen, setIsReportModalOpen, exportData } = useData();
@@ -15,6 +16,9 @@ export const ExecutiveSummary: React.FC = () => {
 
   const numericCols = columns.filter(c => c.type === 'numeric');
   const catCols = columns.filter(c => c.type === 'categorical' || c.type === 'text');
+  const primaryMetric = numericCols.find(c => !c.isIdColumn && c.mean !== undefined && c.sum !== undefined);
+  const primaryValidRows = primaryMetric ? ds.data.filter(r => parseNumericValue(r[primaryMetric.name]) !== null).length : 0;
+  const avgMissingPct = columns.length ? (columns.reduce((acc, c) => acc + c.nullPercentage, 0) / columns.length).toFixed(1) : '0';
 
   return (
     <div className="space-y-6">
@@ -62,10 +66,19 @@ export const ExecutiveSummary: React.FC = () => {
             <button
               onClick={() => exportData()}
               className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 transition"
-              title="Download Cleaned CSV"
+              title="Download current (filtered) rows as CSV. Use Download cleaned CSV in the Data Quality Report for a cleaned copy."
             >
               <UploadCloud className="w-4 h-4 text-teal-500" />
               Export CSV
+            </button>
+
+            <button
+              onClick={() => window.print()}
+              className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 transition"
+              title="Print dashboard / save as PDF"
+            >
+              <Printer className="w-4 h-4 text-violet-500" />
+              Print / PDF
             </button>
 
             <button
@@ -114,6 +127,9 @@ export const ExecutiveSummary: React.FC = () => {
             <h3 className="text-lg font-bold text-emerald-600 dark:text-emerald-400">
               {qualityScore} / 100
             </h3>
+            <p className="text-[10px] text-slate-500 dark:text-slate-400" title="Quality score formula">
+              100 − (avg missing {avgMissingPct}% × 1.5)
+            </p>
           </div>
         </GlassCard>
 
@@ -126,6 +142,11 @@ export const ExecutiveSummary: React.FC = () => {
             <h3 className="text-lg font-bold text-slate-900 dark:text-white truncate max-w-[120px]">
               {numericCols[0]?.name || 'N/A'}
             </h3>
+            {primaryMetric && (
+              <p className="text-[10px] text-slate-500 dark:text-slate-400" title="Calculation proof for the primary metric average">
+                Avg {primaryMetric.mean} = sum {primaryMetric.sum?.toLocaleString()} / {primaryValidRows.toLocaleString()} rows ({(rowCount - primaryValidRows).toLocaleString()} missing excluded)
+              </p>
+            )}
           </div>
         </GlassCard>
       </div>

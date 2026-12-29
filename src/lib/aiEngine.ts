@@ -5,7 +5,7 @@ import { parseNumericValue, parseDateValue, isMissingValue } from './dataProcess
  * Smart Client-Side NLP Data Query Engine
  * Accurately calculates aggregations, top metrics, and builds dynamic charts from natural language questions
  */
-export function queryDatasetLocally(userQuery: string, dataset: DatasetAnalysis): { text: string; chart?: DynamicChartData; table?: { headers: string[]; rows: any[][] } } {
+export function queryDatasetLocally(userQuery: string, dataset: DatasetAnalysis): { text: string; proof: string; chart?: DynamicChartData; table?: { headers: string[]; rows: any[][] } } {
   const queryLower = userQuery.toLowerCase();
   const { data, columns, rowCount } = dataset;
 
@@ -32,6 +32,14 @@ export function queryDatasetLocally(userQuery: string, dataset: DatasetAnalysis)
   const wantsBreakdown = /\b(by|per|breakdown|group|each)\b/.test(queryLower);
   const mentionedCatCol = explicitCatCol || (wantsBreakdown ? catCols[0] : undefined);
 
+  // Calculation proof helpers: exact rows used / missing excluded, computed locally.
+  const fmt = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  const numericUse = (colName: string) => {
+    let used = 0;
+    data.forEach(r => { if (parseNumericValue(r[colName]) !== null) used++; });
+    return { used, excluded: rowCount - used };
+  };
+
   // 1. Total / Sum Queries ("total revenue", "sum of profit", "how much total")
   if (queryLower.includes('total') || queryLower.includes('sum') || queryLower.includes('overall')) {
     const numCol = findMentionedCol(numericCols) || numericCols.find(c => c.sum !== undefined) || numericCols[0];
@@ -56,7 +64,9 @@ export function queryDatasetLocally(userQuery: string, dataset: DatasetAnalysis)
             [numCol.name]: Number(value.toFixed(2))
           }));
 
+        const use = numericUse(numCol.name);
         return {
+          proof: `Proof: Total ${numCol.name} = sum of ${use.used.toLocaleString()} non-missing values = ${formattedSum}. Rows used: ${use.used.toLocaleString()} of ${rowCount.toLocaleString()}; missing/non-numeric excluded: ${use.excluded.toLocaleString()}. Grouped by ${mentionedCatCol.name}; group totals add up to the same total.`,
           text: `The total **${numCol.name}** across all ${rowCount.toLocaleString()} records is **${formattedSum}**.\n\nHere is the breakdown by **${mentionedCatCol.name}**:`,
           chart: {
             type: 'bar',
@@ -72,7 +82,9 @@ export function queryDatasetLocally(userQuery: string, dataset: DatasetAnalysis)
         };
       }
 
+      const use = numericUse(numCol.name);
       return {
+        proof: `Proof: Total ${numCol.name} = sum of ${use.used.toLocaleString()} non-missing values = ${formattedSum}. Rows used: ${use.used.toLocaleString()} of ${rowCount.toLocaleString()}; missing/non-numeric excluded: ${use.excluded.toLocaleString()}.`,
         text: `The overall **${numCol.name}** calculated across ${rowCount.toLocaleString()} records is **${formattedSum}** (Mean: ${numCol.mean}, Min: ${numCol.min}, Max: ${numCol.max}).`
       };
     }
@@ -101,7 +113,9 @@ export function queryDatasetLocally(userQuery: string, dataset: DatasetAnalysis)
           .sort((a, b) => (b[`Avg_${numCol.name}`] as number) - (a[`Avg_${numCol.name}`] as number))
           .slice(0, 10);
 
+        const use = numericUse(numCol.name);
         return {
+          proof: `Proof: Average ${numCol.name} = sum ${fmt(numCol.sum ?? 0)} / ${use.used.toLocaleString()} non-missing rows = ${numCol.mean}. Missing/non-numeric excluded: ${use.excluded.toLocaleString()} of ${rowCount.toLocaleString()} rows. Each group average = group sum / group non-missing rows.`,
           text: `The overall average **${numCol.name}** is **${numCol.mean}**.\n\nBelow is the average **${numCol.name}** broken down by **${mentionedCatCol.name}**:`,
           chart: {
             type: 'bar',
@@ -113,7 +127,9 @@ export function queryDatasetLocally(userQuery: string, dataset: DatasetAnalysis)
         };
       }
 
+      const use = numericUse(numCol.name);
       return {
+        proof: `Proof: Average ${numCol.name} = sum ${fmt(numCol.sum ?? 0)} / ${use.used.toLocaleString()} non-missing rows = ${numCol.mean}. Missing/non-numeric excluded: ${use.excluded.toLocaleString()} of ${rowCount.toLocaleString()} rows.`,
         text: `The average **${numCol.name}** is **${numCol.mean}** (Median: ${numCol.median}).`
       };
     }
@@ -136,7 +152,9 @@ export function queryDatasetLocally(userQuery: string, dataset: DatasetAnalysis)
         [numCol.name]: v
       }));
 
+      const use = numericUse(numCol.name);
       return {
+        proof: `Proof: Sorted ${use.used.toLocaleString()} non-missing ${numCol.name} values in descending order and took the first ${sortedRows.length}. Missing/non-numeric excluded: ${use.excluded.toLocaleString()} of ${rowCount.toLocaleString()} rows.`,
         text: `Here are the **Top 5 records** ordered by **${numCol.name}**:`,
         chart: {
           type: 'bar',
@@ -192,7 +210,9 @@ export function queryDatasetLocally(userQuery: string, dataset: DatasetAnalysis)
       [numCol.name]: Number(v.total.toFixed(2))
     }));
 
+    const use = numericUse(numCol.name);
     return {
+      proof: `Proof: Each period total = sum of non-missing ${numCol.name} in that period, sorted chronologically (${sortedData.length} periods). Rows with a numeric value: ${use.used.toLocaleString()} of ${rowCount.toLocaleString()}; missing/non-numeric excluded: ${use.excluded.toLocaleString()}.`,
       text: `Total **${numCol.name}** per period over **${tCol.name}** (chronological, missing values excluded):`,
       chart: {
         type: 'line',
@@ -217,6 +237,7 @@ export function queryDatasetLocally(userQuery: string, dataset: DatasetAnalysis)
       if (otherCount > 0) chartData.push({ name: 'Other', value: otherCount });
 
       return {
+        proof: `Proof: Share % = category count / ${(rowCount - catCol.nullCount).toLocaleString()} non-missing rows x 100. Missing excluded: ${catCol.nullCount.toLocaleString()} of ${rowCount.toLocaleString()} rows.${otherCount > 0 ? ` Categories beyond the top ${catCol.topCategories.length} are combined as Other (${otherCount.toLocaleString()} rows) so shares sum to 100%.` : ''}`,
         text: `Distribution of records across **${catCol.name}**:`,
         chart: {
           type: 'pie',
@@ -243,7 +264,9 @@ export function queryDatasetLocally(userQuery: string, dataset: DatasetAnalysis)
   const metricName = numericCols[0]?.name || 'Quantity';
   const categoryName = catCols[0]?.name || 'Category';
 
+  const totalMissing = columns.reduce((acc, c) => acc + c.nullCount, 0);
   return {
+    proof: `Proof: Counts computed over all ${rowCount.toLocaleString()} rows and ${columns.length} columns. Missing cells: ${totalMissing.toLocaleString()} of ${(rowCount * columns.length).toLocaleString()} total cells; column means use non-missing values only.`,
     text: `Based on your dataset **${dataset.fileName}** (${rowCount.toLocaleString()} rows, ${columns.length} columns):\n\n${colOverview}\n\n*Tip: Try asking specific questions like "What is the total ${metricName}?", "Show average ${metricName} by ${categoryName}", or "Show top 5 records by ${metricName}".*`
   };
 }
@@ -292,8 +315,9 @@ export async function askAiAnalyst(
         text: json.text + providerSuffix,
         timestamp,
         chart: json.chart,
-        table: json.table,
-        sqlQuery: json.sqlQuery
+        table: json.table || localComputed.table,
+        sqlQuery: json.sqlQuery,
+        proof: localComputed.proof
       };
     }
 
@@ -306,7 +330,8 @@ export async function askAiAnalyst(
         text: `⚠️ **AI API Error**: ${json.error}\n\n*Falling back to built-in local NLP Data Engine:*\n\n${localResult.text}`,
         timestamp,
         chart: localResult.chart,
-        table: localResult.table
+        table: localResult.table,
+        proof: localResult.proof
       };
     }
   } catch (e: any) {
@@ -321,6 +346,7 @@ export async function askAiAnalyst(
     text: localResult.text,
     timestamp,
     chart: localResult.chart,
-    table: localResult.table
+    table: localResult.table,
+    proof: localResult.proof
   };
 }

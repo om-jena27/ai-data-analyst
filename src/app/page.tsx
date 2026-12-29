@@ -14,6 +14,7 @@ import { ImageClassifierStudio } from '@/components/ImageClassifierStudio';
 import { GlassCard } from '@/components/GlassCard';
 import { DashboardFilters } from '@/components/DashboardFilters';
 import { CorrelationHeatmap } from '@/components/CorrelationHeatmap';
+import { DataQualityReport } from '@/components/DataQualityReport';
 import { DataCleaningModal } from '@/components/DataCleaningModal';
 import { DataConnectorModal } from '@/components/DataConnectorModal';
 import { ExecutiveReportModal } from '@/components/ExecutiveReportModal';
@@ -130,7 +131,7 @@ export default function Home() {
             <DashboardFilters />
 
             {/* Mobile Tab Pills */}
-            <div className="md:hidden flex items-center gap-2 overflow-x-auto pb-2">
+            <div className="md:hidden flex items-center gap-2 overflow-x-auto pb-2 print:hidden">
               {mobileTabs.map((tab) => (
                 <button
                   key={tab}
@@ -150,12 +151,13 @@ export default function Home() {
             {activeTab === 'dashboard' && (
               <div className="space-y-8">
                 <DashboardGrid />
+                <DataQualityReport />
                 <CorrelationHeatmap />
               </div>
             )}
             {activeTab === 'table' && <DataOverviewTable />}
             {activeTab === 'chat' && <AiChatAssistant />}
-            {activeTab === 'insights' && <ExecutiveSummary />}
+            {activeTab === 'insights' && (<div className="space-y-8"><DataQualityReport /></div>)}
           </div>
         )}
       </main>
@@ -170,7 +172,7 @@ export default function Home() {
       <ExecutiveReportModal />
 
       {/* Footer */}
-      <footer className="w-full border-t border-slate-200/50 dark:border-white/10 py-6 mt-12 backdrop-blur-md">
+      <footer className="print:hidden w-full border-t border-slate-200/50 dark:border-white/10 py-6 mt-12 backdrop-blur-md">
         <div className="max-w-7xl mx-auto px-4 text-center text-xs text-slate-500 dark:text-slate-400 flex flex-col sm:flex-row items-center justify-between gap-3">
           <p>© {new Date().getFullYear()} DataPulse AI • Next-Gen Multimodal Dataset & Image Analyst</p>
           <div className="flex items-center gap-2">
