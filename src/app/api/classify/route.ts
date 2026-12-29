@@ -50,14 +50,13 @@ export async function POST(req: NextRequest) {
     }
 
     const promptText = `You are DataPulse AI's elite Computer Vision & Image Classification Engine.
-Examine this image carefully:
-- File name: ${fileName || 'uploaded-image'}
-- File size: ${fileSize}
+Examine this image carefully. Base every claim only on visible content.
+Ignore the file name: it may be wrong or misleading and is not evidence.
 
 Perform an exhaustive, multi-tier classification of this image:
 1. Determine the top-level Domain (e.g. "Data & Analytics", "Financial & Documents", "Healthcare & Medical", "Retail & Commerce", "Nature & Wildlife", "Architecture & Urban", "Consumer Electronics", "Transportation & Vehicles", etc.).
 2. Determine the Primary Category and Subcategory.
-3. Compute the primary class label and a calibrated Top-5 ranked prediction distribution where confidence scores are percentages summing to approximately 100%.
+3. Compute the primary class label and a calibrated Top-5 ranked prediction distribution where confidence scores are percentages summing to 100%. Calibration rules: do not exceed 90 unless the subject is unambiguous and fully visible; if the image is blurry, cropped, ambiguous or could fit several classes, keep the top confidence below 60 and include an "Uncertain / other" prediction with the remaining probability. Never invent text, numbers or labels you cannot actually read.
 4. Extract 4-6 semantic hashtags/tags.
 5. Identify visual characteristics: brightness (Dark | Balanced | Vibrant | High Brightness), contrast (Soft | Standard | High Dynamic Range), complexity (Minimalist | Moderate | Intricate), and dominant color hex codes.
 6. Provide an analytical explanation of visual evidence (geometric shapes, textures, edge distribution, colors, text labels, UI or document structure).
@@ -68,13 +67,13 @@ You must respond ONLY with a valid, clean JSON object matching this exact schema
   "domain": "Domain Name",
   "primaryCategory": "Primary Category",
   "primarySubcategory": "Primary Subcategory",
-  "confidenceScore": 97.4,
+  "confidenceScore": 62.0,
   "topPredictions": [
-    { "label": "Top Predicted Class", "confidence": 97.4, "category": "Category", "description": "Key visual evidence" },
-    { "label": "Secondary Candidate", "confidence": 1.8, "category": "Category", "description": "Alternative possibility" },
-    { "label": "Candidate 3", "confidence": 0.4, "category": "Category", "description": "Alternative possibility" },
-    { "label": "Candidate 4", "confidence": 0.2, "category": "Category", "description": "Alternative possibility" },
-    { "label": "Candidate 5", "confidence": 0.2, "category": "Category", "description": "Alternative possibility" }
+    { "label": "Top Predicted Class", "confidence": 62.0, "category": "Category", "description": "Key visual evidence" },
+    { "label": "Secondary Candidate", "confidence": 18.0, "category": "Category", "description": "Alternative possibility" },
+    { "label": "Candidate 3", "confidence": 10.0, "category": "Category", "description": "Alternative possibility" },
+    { "label": "Candidate 4", "confidence": 6.0, "category": "Category", "description": "Alternative possibility" },
+    { "label": "Uncertain / other", "confidence": 4.0, "category": "Category", "description": "Alternative possibility" }
   ],
   "tags": ["#tag1", "#tag2", "#tag3", "#tag4", "#tag5"],
   "visualCharacteristics": {
@@ -316,12 +315,64 @@ function parseClassificationJsonResponse(text: string): any {
       .replace(/^```\s*/i, '')
       .replace(/\s*```$/i, '')
       .trim();
-    return JSON.parse(cleaned);
+    return normalizeClassification(JSON.parse(cleaned));
   } catch {
     const jsonMatch = text.match(/\{[\s\S]*\}/);
     if (jsonMatch) {
-      return JSON.parse(jsonMatch[0]);
+      return normalizeClassification(JSON.parse(jsonMatch[0]));
     }
     throw new Error('Could not parse JSON classification payload');
   }
+}
+
+/**
+ * Enforce calibrated confidences server-side regardless of provider:
+ * clamp 0-100, drop duplicate/invalid labels, sort descending, cap the top
+ * score at 95 (vision-model self-confidence is uncalibrated), move any
+ * excess into "Uncertain / other", rescale to sum 100, and set
+ * confidenceScore to the actual top prediction.
+ */
+function normalizeClassification(cls: any): any {
+  if (!cls || typeof cls !== 'object') return cls;
+  const seen = new Set<string>();
+  let predictions = (Array.isArray(cls.topPredictions) ? cls.topPredictions : [])
+    .filter((p: any) => p && typeof p.label === 'string' && p.label.trim())
+    .map((p: any) => ({
+      ...p,
+      label: p.label.trim(),
+      confidence: Math.min(100, Math.max(0, Number(p.confidence) || 0)),
+    }))
+    .filter((p: any) => {
+      const key = p.label.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .sort((a: any, b: any) => b.confidence - a.confidence);
+
+  if (predictions.length === 0) {
+    predictions = [{
+      label: 'Uncertain / other', confidence: 100, category: 'Uncertain',
+      description: 'No reliable prediction was returned',
+    }];
+  } else {
+    const total = predictions.reduce((sum: number, p: any) => sum + p.confidence, 0) || 1;
+    predictions = predictions.map((p: any) => ({ ...p, confidence: (p.confidence / total) * 100 }));
+    if (predictions[0].confidence > 95) {
+      const excess = predictions[0].confidence - 95;
+      predictions[0] = { ...predictions[0], confidence: 95 };
+      const idx = predictions.findIndex((p: any) => /uncertain|unknown|other/i.test(p.label));
+      if (idx >= 0) predictions[idx] = { ...predictions[idx], confidence: predictions[idx].confidence + excess };
+      else predictions.push({
+        label: 'Uncertain / other', confidence: excess, category: 'Uncertain',
+        description: 'Remaining probability: evidence does not justify higher confidence',
+      });
+      predictions.sort((a: any, b: any) => b.confidence - a.confidence);
+    }
+    predictions = predictions.map((p: any) => ({ ...p, confidence: Math.round(p.confidence * 10) / 10 }));
+    const drift = Math.round((100 - predictions.reduce((sum: number, p: any) => sum + p.confidence, 0)) * 10) / 10;
+    predictions[0] = { ...predictions[0], confidence: Math.round((predictions[0].confidence + drift) * 10) / 10 };
+  }
+
+  return { ...cls, topPredictions: predictions, confidenceScore: predictions[0].confidence };
 }

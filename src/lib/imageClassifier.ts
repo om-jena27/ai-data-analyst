@@ -185,7 +185,75 @@ export function extractCanvasVisualMetrics(dataUrl: string): Promise<CanvasVisua
 }
 
 /**
- * Intelligent client-side heuristic classifier when offline or with zero API keys
+ * Normalise prediction confidences: clamp to 0-100, drop invalid/duplicate
+ * labels, sort descending, optionally cap the top score, and rescale so the
+ * distribution sums to 100. Any probability removed by the cap is assigned to
+ * an explicit "Uncertain / other" entry instead of being silently inflated
+ * into the top class. Model/heuristic self-confidence is uncalibrated, so a
+ * displayed 96% must never come from a filename guess.
+ */
+export function normalizePredictions(
+  predictions: ClassificationPrediction[],
+  capTopAt = 95
+): ClassificationPrediction[] {
+  const seen = new Set<string>();
+  const cleaned = (Array.isArray(predictions) ? predictions : [])
+    .filter((p) => p && typeof p.label === 'string' && p.label.trim())
+    .map((p) => ({
+      ...p,
+      label: p.label.trim(),
+      confidence: Math.min(100, Math.max(0, Number(p.confidence) || 0)),
+    }))
+    .filter((p) => {
+      const key = p.label.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .sort((a, b) => b.confidence - a.confidence);
+
+  if (cleaned.length === 0) {
+    return [{
+      label: 'Uncertain / other',
+      confidence: 100,
+      category: 'Uncertain',
+      description: 'No reliable prediction was returned',
+    }];
+  }
+
+  const total = cleaned.reduce((sum, p) => sum + p.confidence, 0) || 1;
+  let scaled = cleaned.map((p) => ({ ...p, confidence: (p.confidence / total) * 100 }));
+
+  if (scaled[0].confidence > capTopAt) {
+    const excess = scaled[0].confidence - capTopAt;
+    scaled[0] = { ...scaled[0], confidence: capTopAt };
+    const uncertainIdx = scaled.findIndex((p) => /uncertain|unknown|other/i.test(p.label));
+    if (uncertainIdx >= 0) {
+      scaled[uncertainIdx] = { ...scaled[uncertainIdx], confidence: scaled[uncertainIdx].confidence + excess };
+    } else {
+      scaled.push({
+        label: 'Uncertain / other',
+        confidence: excess,
+        category: 'Uncertain',
+        description: 'Remaining probability: the evidence does not justify higher confidence',
+      });
+    }
+    scaled.sort((a, b) => b.confidence - a.confidence);
+  }
+
+  // Round to 1 decimal while keeping the sum at exactly 100.0
+  const rounded = scaled.map((p) => ({ ...p, confidence: Math.round(p.confidence * 10) / 10 }));
+  const drift = Math.round((100 - rounded.reduce((s, p) => s + p.confidence, 0)) * 10) / 10;
+  rounded[0] = { ...rounded[0], confidence: Math.round((rounded[0].confidence + drift) * 10) / 10 };
+  return rounded;
+}
+
+/**
+ * Client-side heuristic classifier when offline or with zero API keys.
+ * This is NOT a trained vision model: it only sees the filename and basic
+ * pixel statistics, so its confidence is capped by signal strength
+ * (filename + visual corroboration <= 82, filename only <= 68,
+ * visual only <= 52) and unknown images return an honest Uncertain result.
  */
 export async function classifyImageLocally(
   dataUrl: string,
@@ -195,22 +263,34 @@ export async function classifyImageLocally(
   const metrics = await extractCanvasVisualMetrics(dataUrl);
   const nameLower = (fileName || '').toLowerCase();
 
-  // Pattern detection based on filename & visual attributes
-  const isMedical = /xray|x-ray|mri|ct|scan|radiology|chest|brain|bone|medical|covid|pathology/i.test(nameLower) ||
-    (metrics.isGrayscale && metrics.brightness === 'Dark' && metrics.contrast === 'High Dynamic Range');
+  // Pattern detection based on filename & visual attributes.
+  // Filename and visual signals are tracked separately because they justify
+  // very different confidence caps (see normalizePredictions usage below).
+  const medicalName = /xray|x-ray|mri|ct|scan|radiology|chest|brain|bone|medical|covid|pathology/i.test(nameLower);
+  const medicalVisual = metrics.isGrayscale && metrics.brightness === 'Dark' && metrics.contrast === 'High Dynamic Range';
+  const isMedical = medicalName || medicalVisual;
 
-  const isFinancialDoc = /invoice|receipt|bill|statement|tax|document|contract|form|report|order/i.test(nameLower) ||
-    (metrics.brightness === 'High Brightness' && metrics.edgeDensity > 0.22 && metrics.isGrayscale);
+  const financialName = /invoice|receipt|bill|statement|tax|document|contract|form|report|order/i.test(nameLower);
+  const financialVisual = metrics.brightness === 'High Brightness' && metrics.edgeDensity > 0.22 && metrics.isGrayscale;
+  const isFinancialDoc = financialName || financialVisual;
 
-  const isChart = /chart|graph|plot|analytics|sales|revenue|kpi|bar|line|pie|scatter|diagram|dashboard|trends/i.test(nameLower) ||
-    (!metrics.isGrayscale && metrics.dominantColors.length >= 3 && metrics.complexity !== 'Minimalist');
+  const chartName = /chart|graph|plot|analytics|sales|revenue|kpi|bar|line|pie|scatter|diagram|dashboard|trends/i.test(nameLower);
+  const chartVisual = !metrics.isGrayscale && metrics.dominantColors.length >= 3 && metrics.complexity !== 'Minimalist';
+  const isChart = chartName;
 
-  const isProduct = /product|sneaker|shoe|watch|phone|laptop|bottle|fashion|item|gadget|retail|ecommerce/i.test(nameLower) ||
-    (metrics.brightness === 'High Brightness' && metrics.complexity === 'Minimalist');
+  const productName = /product|sneaker|shoe|watch|phone|laptop|bottle|fashion|item|gadget|retail|ecommerce/i.test(nameLower);
+  const productVisual = metrics.brightness === 'High Brightness' && metrics.complexity === 'Minimalist';
+  const isProduct = productName || productVisual;
 
   const isGeospatial = /satellite|earth|aerial|terrain|map|geospatial|forest|land|orbit/i.test(nameLower);
 
   const isAutomotive = /vehicle|car|road|traffic|autonomous|sensor|camera|drive|street/i.test(nameLower);
+
+  // Confidence cap from signal strength: a filename is a hint, not evidence
+  // of content, and pixel statistics alone cannot identify a subject.
+  const capFor = (nameMatch: boolean, visualMatch: boolean) =>
+    nameMatch && visualMatch ? 82 : nameMatch ? 68 : 52;
+  let confidenceCap = 52;
 
   let domain = 'Data & Analytics';
   let primaryCategory = 'Data Visualization';
@@ -222,6 +302,7 @@ export async function classifyImageLocally(
   let recommendedActions: string[] = [];
 
   if (isMedical) {
+    confidenceCap = capFor(medicalName, medicalVisual);
     domain = 'Healthcare & Life Sciences';
     primaryCategory = 'Diagnostic Imaging';
     primarySubcategory = 'Chest X-Ray / Radiograph';
@@ -237,6 +318,7 @@ export async function classifyImageLocally(
     potentialUseCases = ['Automated radiology triage', 'Pulmonary density screening', 'PACS medical archiving'];
     recommendedActions = ['Verify clinical DICOM metadata', 'Review with board-certified radiologist'];
   } else if (isFinancialDoc) {
+    confidenceCap = capFor(financialName, financialVisual);
     domain = 'Financial & Commercial Documents';
     primaryCategory = 'Document Intelligence';
     primarySubcategory = 'Commercial Invoice & Billing Receipt';
@@ -252,6 +334,7 @@ export async function classifyImageLocally(
     potentialUseCases = ['Accounts payable automated processing', 'Expense reconciliation', 'ERP invoice digitization'];
     recommendedActions = ['Extract table to CSV / Excel', 'Send to ERP financial ledger'];
   } else if (isProduct) {
+    confidenceCap = capFor(productName, productVisual);
     domain = 'E-Commerce & Consumer Retail';
     primaryCategory = 'Commercial Product Catalog';
     primarySubcategory = 'Consumer Electronics & Wearables';
@@ -267,6 +350,7 @@ export async function classifyImageLocally(
     potentialUseCases = ['Automated product catalog tagging', 'Visual search & recommendation', 'Marketplace listing validation'];
     recommendedActions = ['Generate multi-angle 3D views', 'Sync with e-commerce SKU inventory'];
   } else if (isGeospatial) {
+    confidenceCap = capFor(true, false);
     domain = 'Earth Observation & Geospatial';
     primaryCategory = 'Remote Sensing';
     primarySubcategory = 'Multi-Spectral Satellite Imagery';
@@ -282,6 +366,7 @@ export async function classifyImageLocally(
     potentialUseCases = ['Environmental deforestation monitoring', 'Agricultural crop yield modeling', 'Disaster impact assessment'];
     recommendedActions = ['Overlay GIS shapefile boundaries', 'Compute normalized difference indices'];
   } else if (isAutomotive) {
+    confidenceCap = capFor(true, false);
     domain = 'Autonomous Systems & Robotics';
     primaryCategory = 'Perception & Computer Vision';
     primarySubcategory = 'Forward Automotive Sensor Stream';
@@ -296,23 +381,43 @@ export async function classifyImageLocally(
     explanation = 'Detected perspective convergence of road lane markers, dynamic surrounding vehicle geometry, and forward automotive perception field-of-view.';
     potentialUseCases = ['ADAS lane departure verification', 'Traffic density analytics', 'Edge perception model training'];
     recommendedActions = ['Run bounding-box object detection', 'Benchmark against nuScenes dataset'];
-  } else {
-    // Default high-precision Data / Chart classification
+  } else if (isChart) {
+    confidenceCap = capFor(chartName, chartVisual);
     domain = 'Business Intelligence & Data Analytics';
     primaryCategory = 'Quantitative Visualization';
     primarySubcategory = 'Executive Metric & Performance Chart';
     topPredictions = [
-      { label: 'Multi-Series Bar / Column Chart', confidence: 96.2, category: 'Data Visualization', description: 'Categorical X-axis bins with quantified metric bars and baseline zero alignment' },
-      { label: 'Time-Series Trend & Area Chart', confidence: 2.3, category: 'Analytics', description: 'Chronological progression with smoothed data interpolation' },
-      { label: 'Executive KPI Performance Dashboard', confidence: 0.9, category: 'Business Intelligence', description: 'Multi-widget layout with sparklines and target benchmarks' },
-      { label: 'Proportional Distribution / Pie Plot', confidence: 0.4, category: 'Statistical Graph', description: 'Angular share segmentation of constituent categories' },
-      { label: 'Correlation Scatter & Regression Plot', confidence: 0.2, category: 'Data Science', description: 'Bi-variate coordinate distribution with regression line' }
+      { label: 'Multi-Series Bar / Column Chart', confidence: 96.2, category: 'Data Visualization', description: 'Filename suggests a chart; local heuristic cannot read axes or values' },
+      { label: 'Time-Series Trend & Area Chart', confidence: 2.3, category: 'Analytics', description: 'Alternative chart type' },
+      { label: 'Executive KPI Performance Dashboard', confidence: 0.9, category: 'Business Intelligence', description: 'Alternative dashboard layout' },
+      { label: 'Proportional Distribution / Pie Plot', confidence: 0.4, category: 'Statistical Graph', description: 'Alternative chart type' },
+      { label: 'Correlation Scatter & Regression Plot', confidence: 0.2, category: 'Data Science', description: 'Alternative chart type' }
     ];
     tags = ['#data-visualization', '#business-intelligence', '#kpi-dashboard', '#analytics', '#chart-ai'];
-    explanation = 'Detected discrete coordinate axes, quantified vertical metric intervals, categorical legends, and clean data-ink visualization formatting.';
+    explanation = 'The filename suggests a chart or dashboard. The local heuristic cannot read axes, labels or values, so this is a low-confidence guess until AI vision analyses the image.';
     potentialUseCases = ['Automated chart-to-table digitizing', 'Quarterly investor report summaries', 'Executive trend forecasting'];
-    recommendedActions = ['Digitize into interactive interactive Rechart', 'Export underlying numbers to CSV'];
+    recommendedActions = ['Add an AI vision API key to extract actual values', 'Export underlying numbers to CSV after verification'];
+  } else {
+    // Honest unknown: pixel statistics cannot identify a subject. Previously
+    // every unmatched colour image was labelled a bar chart at 96.2%.
+    confidenceCap = 100;
+    domain = 'General / Uncertain';
+    primaryCategory = 'Uncertain — needs AI vision';
+    primarySubcategory = 'Content not identifiable from filename or pixel statistics';
+    topPredictions = [
+      { label: 'Uncertain / other', confidence: 55, category: 'Uncertain', description: 'No filename or visual signal matched a known category' },
+      { label: 'General photo / scene', confidence: 20, category: 'Photography', description: 'Possible ordinary photograph' },
+      { label: 'Data chart / dashboard', confidence: 10, category: 'Data Visualization', description: 'Possible chart, not verified' },
+      { label: 'Document / screenshot', confidence: 8, category: 'Document', description: 'Possible document or UI screenshot' },
+      { label: 'Product / object photo', confidence: 7, category: 'Retail', description: 'Possible product or object image' }
+    ];
+    tags = ['#uncertain', '#needs-ai-vision', '#image-classification'];
+    explanation = 'The local heuristic only sees the filename and basic pixel statistics (brightness, contrast, colours, edges) and none of them identify this image. It is reported as uncertain rather than guessed.';
+    potentialUseCases = ['Manual review', 'Re-run with AI vision for a real classification'];
+    recommendedActions = ['Add an AI vision API key (Gemini/OpenAI/Claude/Groq) and re-run', 'Use a descriptive filename only as a hint, not proof'];
   }
+
+  topPredictions = normalizePredictions(topPredictions, confidenceCap);
 
   return {
     id: `cls-${Date.now()}`,
@@ -323,7 +428,7 @@ export async function classifyImageLocally(
     domain,
     primaryCategory,
     primarySubcategory,
-    confidenceScore: topPredictions[0]?.confidence || 95.0,
+    confidenceScore: topPredictions[0]?.confidence ?? 0,
     topPredictions,
     tags,
     visualCharacteristics: {
@@ -335,10 +440,10 @@ export async function classifyImageLocally(
       complexity: metrics.complexity,
       edgeDensity: metrics.edgeDensity
     },
-    explanation,
+    explanation: `${explanation} Local heuristic estimate (filename + basic pixel stats), not a trained vision model — treat the confidence as approximate.`,
     potentialUseCases,
     recommendedActions,
-    providerUsed: 'In-Browser Neural Heuristic (Zero Latency)'
+    providerUsed: 'Local heuristic fallback (approximate — no AI vision key)'
   };
 }
 
@@ -380,6 +485,7 @@ export async function classifyImageFile(
 
     const cls = json.classification;
     const canvasMetrics = await extractCanvasVisualMetrics(dataUrl);
+    const predictions = normalizePredictions(Array.isArray(cls.topPredictions) ? cls.topPredictions : []);
 
     return {
       id: `cls-${Date.now()}`,
@@ -390,12 +496,8 @@ export async function classifyImageFile(
       domain: cls.domain || 'Data & Analytics',
       primaryCategory: cls.primaryCategory || 'General Image',
       primarySubcategory: cls.primarySubcategory || 'Classified Visual',
-      confidenceScore: typeof cls.confidenceScore === 'number' ? cls.confidenceScore : 95.5,
-      topPredictions: Array.isArray(cls.topPredictions) && cls.topPredictions.length > 0
-        ? cls.topPredictions
-        : [
-            { label: cls.primaryCategory || 'Primary Class', confidence: 95.0, category: cls.domain, description: 'Primary visual identification' }
-          ],
+      topPredictions: predictions,
+      confidenceScore: predictions[0]?.confidence ?? 0,
       tags: Array.isArray(cls.tags) ? cls.tags : ['#image-classification', '#ai-vision', '#datapulse'],
       visualCharacteristics: {
         dimensions: canvasMetrics.dimensions,
@@ -449,6 +551,7 @@ export async function classifyImageDataUrl(
       if (json.success && json.classification) {
         const cls = json.classification;
         const canvasMetrics = await extractCanvasVisualMetrics(dataUrl);
+        const predictions = normalizePredictions(Array.isArray(cls.topPredictions) ? cls.topPredictions : []);
         return {
           id: `cls-${Date.now()}`,
           fileName,
@@ -458,8 +561,8 @@ export async function classifyImageDataUrl(
           domain: cls.domain || 'Data & Analytics',
           primaryCategory: cls.primaryCategory || 'General Visual',
           primarySubcategory: cls.primarySubcategory || 'Classified Category',
-          confidenceScore: cls.confidenceScore || 95.0,
-          topPredictions: cls.topPredictions || [],
+              topPredictions: predictions,
+          confidenceScore: predictions[0]?.confidence ?? 0,
           tags: cls.tags || [],
           visualCharacteristics: {
             dimensions: canvasMetrics.dimensions,
