@@ -18,6 +18,10 @@ export interface ColumnSummary {
   mean?: number;
   median?: number;
   sum?: number;
+  q1?: number;
+  q3?: number;
+  stdDev?: number;
+  outlierCount?: number;
   sampleValues: (string | number)[];
   topCategories?: CategoryFrequency[];
 }

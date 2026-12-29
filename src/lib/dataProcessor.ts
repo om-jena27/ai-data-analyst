@@ -22,35 +22,79 @@ export function formatBytes(bytes: number, decimals = 2): string {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
 }
 
+/** Missing markers commonly found in CSV/Excel exports. */
+export function isMissingValue(v: any): boolean {
+  if (v === null || v === undefined) return true;
+  if (typeof v === 'number') return isNaN(v);
+  if (typeof v === 'string') {
+    const t = v.trim();
+    return t === '' || /^(na|n\/a|null|none|nan|-|--|\?|missing)$/i.test(t);
+  }
+  return false;
+}
+
 /**
- * Infer statistical data type of a column
+ * Parse a numeric cell exactly as displayed: "₹1,20,000", "$1,200.50",
+ * "(500)" (accounting negative), "12%" (face value 12), "1.2k".
+ * Returns null for missing/non-numeric instead of Number('')===0 traps.
  */
-function inferColumnType(name: string, sampleValues: any[], numericCount: number, validCount: number): ColumnType {
+export function parseNumericValue(v: any): number | null {
+  if (isMissingValue(v) || typeof v === 'boolean' || v instanceof Date) return null;
+  if (typeof v === 'number') return isFinite(v) ? v : null;
+  if (typeof v !== 'string') return null;
+  let t = v.trim().replace(/\s+/g, '');
+  let sign = 1;
+  if (/^\(.*\)$/.test(t)) { sign = -1; t = t.slice(1, -1); }
+  t = t.replace(/^[₹$€£¥]/, '').replace(/%$/, '').replace(/,/g, '');
+  const suffix = t.match(/^([+-]?(?:\d+\.?\d*|\.\d+))([kKmMbB])$/);
+  if (suffix) {
+    const mult = { k: 1e3, m: 1e6, b: 1e9 }[suffix[2].toLowerCase() as 'k'|'m'|'b'];
+    return sign * parseFloat(suffix[1]) * mult;
+  }
+  if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(t)) return null;
+  const n = Number(t);
+  return isFinite(n) ? sign * n : null;
+}
+
+/** Parse a date cell; returns epoch ms or null. Avoids Date.parse guessing on plain words/numbers. */
+export function parseDateValue(v: any, isDateName = false): number | null {
+  if (isMissingValue(v)) return null;
+  if (v instanceof Date) return isNaN(v.getTime()) ? null : v.getTime();
+  if (typeof v === 'number') {
+    // Excel serial dates (only trusted when the column name says date/time)
+    if (isDateName && v > 20000 && v < 80000) return Math.round((v - 25569) * 86400000);
+    return null;
+  }
+  if (typeof v !== 'string') return null;
+  const t = v.trim();
+  const iso = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+  if (iso) {
+    const d = new Date(Date.UTC(+iso[1], +iso[2] - 1, +iso[3], +(iso[4] || 0), +(iso[5] || 0), +(iso[6] || 0)));
+    return isNaN(d.getTime()) ? null : d.getTime();
+  }
+  // dd/mm/yyyy or dd-mm-yyyy (day-first, common in Indian exports); swap only if day part > 12 is impossible the other way
+  const dmy = t.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+  if (dmy) {
+    let day = +dmy[1], month = +dmy[2];
+    if (month > 12 && day <= 12) { const tmp = day; day = month; month = tmp; }
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    const d = new Date(Date.UTC(+dmy[3], month - 1, day));
+    return isNaN(d.getTime()) ? null : d.getTime();
+  }
+  if (/(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)/i.test(t) && /\d/.test(t)) {
+    const parsed = Date.parse(t);
+    return isNaN(parsed) ? null : parsed;
+  }
+  return null;
+}
+
+function inferColumnType(name: string, numericCount: number, dateCount: number, validCount: number, uniqueCount: number): ColumnType {
   if (validCount === 0) return 'text';
-
-  const isDateName = /date|time|created|updated|shipped|delivery/i.test(name.trim());
-  const dateCount = sampleValues.filter(v => {
-    if (v instanceof Date) return true;
-    if (typeof v === 'number' && isDateName && v > 10000 && v < 100000) return true;
-    if (typeof v === 'string' && v.trim().length >= 4) {
-      const parsed = Date.parse(v);
-      return !isNaN(parsed) && !/^\d+$/.test(v.trim());
-    }
-    return false;
-  }).length;
-
-  if (isDateName || (sampleValues.length > 0 && dateCount / sampleValues.length > 0.70)) {
-    return 'datetime';
-  }
-
-  if (validCount > 0 && numericCount / validCount > 0.85) {
-    return 'numeric';
-  }
-
-  if (sampleValues.length <= 30) {
-    return 'categorical';
-  }
-
+  const isDateName = /(^|_|\s)(date|time|created|updated|shipped|delivery|timestamp)($|_|\s)/i.test(name.trim());
+  if (dateCount / validCount > 0.85 && (isDateName || numericCount / validCount <= 0.85)) return 'datetime';
+  if (isDateName && dateCount / validCount > 0.5) return 'datetime';
+  if (numericCount / validCount > 0.85) return 'numeric';
+  if (uniqueCount <= 50 || uniqueCount / validCount < 0.2) return 'categorical';
   return 'text';
 }
 
@@ -60,84 +104,58 @@ function inferColumnType(name: string, sampleValues: any[], numericCount: number
 function computeColumnSummary(name: string, data: Record<string, any>[], totalRows: number): ColumnSummary {
   let nullCount = 0;
   let sum = 0;
-  let numericCount = 0;
-  let min = Infinity;
-  let max = -Infinity;
-  const freqMap: Record<string, number> = {};
-  let freqKeysCount = 0;
+  const numericValues: number[] = [];
+  const freqMap = new Map<string, number>();
   const sampleValues: any[] = [];
-  const numericSample: number[] = [];
+  const isDateName = /(^|_|\s)(date|time|created|updated|shipped|delivery|timestamp)($|_|\s)/i.test(name.trim());
+  let dateCount = 0;
 
   for (let i = 0; i < data.length; i++) {
     const v = data[i]?.[name];
-    const isNull = v === null || v === undefined || v === '' || (typeof v === 'number' && isNaN(v));
-    if (isNull) {
-      nullCount++;
-    } else {
-      if (sampleValues.length < 5 && !sampleValues.includes(v)) {
-        sampleValues.push(v);
-      }
-      const num = Number(v);
-      if (!isNaN(num) && typeof v !== 'boolean') {
-        numericCount++;
-        sum += num;
-        if (num < min) min = num;
-        if (num > max) max = num;
-        if (numericSample.length < 5000) {
-          numericSample.push(num);
-        }
-      }
-      if (freqKeysCount < 100) {
-        const strVal = String(v);
-        if (!freqMap[strVal]) {
-          freqKeysCount++;
-        }
-        freqMap[strVal] = (freqMap[strVal] || 0) + 1;
-      }
-    }
+    if (isMissingValue(v)) { nullCount++; continue; }
+    if (sampleValues.length < 5 && !sampleValues.includes(v)) sampleValues.push(v);
+    const num = parseNumericValue(v);
+    if (num !== null) { numericValues.push(num); sum += num; }
+    if (parseDateValue(v, isDateName) !== null) dateCount++;
+    const key = v instanceof Date ? v.toISOString() : String(v).trim();
+    freqMap.set(key, (freqMap.get(key) || 0) + 1);
   }
 
-  const nullPercentage = Number(((nullCount / totalRows) * 100).toFixed(1));
   const validCount = totalRows - nullCount;
-  const colType = inferColumnType(name, sampleValues, numericCount, validCount);
-  const isIdName = /(id|_id|uuid|key|code|index|seq|number|num|no|#|item|lineitem|orderid|txid|ref|sku)$/i.test(name.trim());
-  const uniqueCount = freqKeysCount >= 100 ? Math.round(validCount * 0.85) : Object.keys(freqMap).length;
-  const isIdCol = isIdName || (uniqueCount >= totalRows * 0.85 && (colType === 'numeric' || colType === 'text'));
+  const nullPercentage = totalRows ? Number(((nullCount / totalRows) * 100).toFixed(1)) : 0;
+  const uniqueCount = freqMap.size; // exact, never estimated
+  const colType = inferColumnType(name, numericValues.length, dateCount, validCount, uniqueCount);
+  const isIdName = /(^|_|\s)(id|uuid|guid|sku|ref|index)($|_|\s)|(_id|Id)$/.test(name.trim());
+  const isIdCol = isIdName || (validCount > 50 && uniqueCount >= validCount * 0.98 && colType === 'numeric');
 
-  const summary: ColumnSummary = {
-    name,
-    type: colType,
-    nullCount,
-    nullPercentage,
-    uniqueCount,
-    isIdColumn: isIdCol,
-    sampleValues
-  };
+  const summary: ColumnSummary = { name, type: colType, nullCount, nullPercentage, uniqueCount, isIdColumn: isIdCol, sampleValues };
 
-  if (colType === 'numeric' && numericCount > 0) {
-    summary.min = min === Infinity ? 0 : min;
-    summary.max = max === -Infinity ? 0 : max;
+  if (colType === 'numeric' && numericValues.length > 0) {
+    const sorted = [...numericValues].sort((x, y) => x - y);
+    summary.min = sorted[0];
+    summary.max = sorted[sorted.length - 1];
     if (!isIdCol) {
+      const mean = sum / numericValues.length;
+      const q = (p: number) => {
+        const idx = (sorted.length - 1) * p;
+        const lo = Math.floor(idx), hi = Math.ceil(idx);
+        return lo === hi ? sorted[lo] : sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
+      };
+      const q1 = q(0.25), q3 = q(0.75), iqr = q3 - q1;
       summary.sum = Number(sum.toFixed(2));
-      summary.mean = Number((sum / numericCount).toFixed(2));
-      if (numericSample.length > 0) {
-        numericSample.sort((a, b) => a - b);
-        const mid = Math.floor(numericSample.length / 2);
-        summary.median = numericSample.length % 2 !== 0 ? numericSample[mid] : Number(((numericSample[mid - 1] + numericSample[mid]) / 2).toFixed(2));
-      }
+      summary.mean = Number(mean.toFixed(2));
+      summary.median = Number(q(0.5).toFixed(2)); // exact median over all rows
+      summary.q1 = Number(q1.toFixed(2));
+      summary.q3 = Number(q3.toFixed(2));
+      summary.stdDev = Number(Math.sqrt(numericValues.reduce((acc, x) => acc + (x - mean) ** 2, 0) / numericValues.length).toFixed(2));
+      summary.outlierCount = iqr === 0 ? 0 : sorted.filter(x => x < q1 - 1.5 * iqr || x > q3 + 1.5 * iqr).length;
     }
   } else if ((colType === 'categorical' || colType === 'text') && validCount > 0) {
-    const sortedCats = Object.entries(freqMap)
-      .sort((a, b) => b[1] - a[1])
+    summary.topCategories = [...freqMap.entries()]
+      .sort((x, y) => y[1] - x[1])
       .slice(0, 5)
-      .map(([value, count]) => ({
-        value,
-        count,
-        percentage: Number(((count / validCount) * 100).toFixed(1))
-      }));
-    summary.topCategories = sortedCats;
+      .map(([value, count]) => ({ value, count, percentage: Number(((count / validCount) * 100).toFixed(1)) }));
   }
-
   return summary;
 }
 
@@ -179,11 +197,11 @@ function generateDatasetInsights(columns: ColumnSummary[], totalRows: number, da
   // 3. Numeric Extreme Variance & Outliers
   const numericCols = columns.filter(c => c.type === 'numeric' && c.min !== undefined && c.max !== undefined && c.mean !== undefined);
   numericCols.forEach(col => {
-    if (col.max! > col.mean! * 5 && col.min! >= 0) {
+    if (col.outlierCount && col.outlierCount > 0) {
       insights.push({
         id: `ins-${insightId++}`,
         title: `Outliers Detected in ${col.name}`,
-        description: `Maximum value (${col.max}) is over 5x higher than the mean (${col.mean}), indicating potential high-value outliers or skewness.`,
+        description: `${col.outlierCount} value(s) in ${col.name} lie outside 1.5×IQR (Q1=${col.q1}, Q3=${col.q3}, median=${col.median}). Check them before trusting the mean (${col.mean}).`,
         type: 'anomaly',
         importance: 'high'
       });
@@ -203,17 +221,21 @@ function generateDatasetInsights(columns: ColumnSummary[], totalRows: number, da
     });
   }
 
-  // 5. Correlation Check (between first two numeric columns)
+  // 5. Strongest actual Pearson correlation (computed, not assumed)
   if (numericCols.length >= 2 && data.length > 5) {
-    const colA = numericCols[0];
-    const colB = numericCols[1];
-    insights.push({
-      id: `ins-${insightId++}`,
-      title: `Multi-Metric Analysis Available`,
-      description: `Strong opportunity to evaluate relationship between key metrics: ${colA.name} vs ${colB.name}.`,
-      type: 'correlation',
-      importance: 'info'
-    });
+    const matrix = computeCorrelationMatrix(columns, data);
+    const strongest = matrix.cells
+      .filter(c => c.colA < c.colB)
+      .sort((x, y) => Math.abs(y.coefficient) - Math.abs(x.coefficient))[0];
+    if (strongest && Math.abs(strongest.coefficient) >= 0.5) {
+      insights.push({
+        id: `ins-${insightId++}`,
+        title: `${strongest.coefficient > 0 ? 'Positive' : 'Negative'} Correlation: ${strongest.colA} vs ${strongest.colB}`,
+        description: `Pearson r = ${strongest.coefficient} between ${strongest.colA} and ${strongest.colB} (paired non-missing rows only). Correlation is not causation.`,
+        type: 'correlation',
+        importance: 'medium'
+      });
+    }
   }
 
   return insights;
@@ -226,7 +248,7 @@ function calculateQualityScore(columns: ColumnSummary[], totalRows: number): num
   if (totalRows === 0 || columns.length === 0) return 0;
   const avgNullPct = columns.reduce((acc, c) => acc + c.nullPercentage, 0) / columns.length;
   const rawScore = 100 - avgNullPct * 1.5;
-  return Math.max(10, Math.min(100, Math.round(rawScore)));
+  return Math.max(0, Math.min(100, Math.round(rawScore)));
 }
 
 /**
@@ -237,15 +259,14 @@ export function analyzeDataArray(data: Record<string, any>[], fileName: string, 
     throw new Error('File contains no valid rows or empty data.');
   }
 
+  // Drop rows that are entirely missing (blank CSV lines etc.) so counts are real
+  data = data.filter(row => row && typeof row === 'object' && Object.values(row).some(v => !isMissingValue(v)));
+  if (data.length === 0) throw new Error('File contains no valid rows or empty data.');
   const totalRows = data.length;
 
-  // Memory-safe column header extraction (inspect first 500 rows instead of flatMap over all rows)
   const colNamesSet = new Set<string>();
-  const sampleLimit = Math.min(totalRows, 500);
-  for (let i = 0; i < sampleLimit; i++) {
-    if (data[i]) {
-      Object.keys(data[i]).forEach(k => colNamesSet.add(k));
-    }
+  for (let i = 0; i < totalRows; i++) {
+    Object.keys(data[i]).forEach(k => { if (k && k !== '__parsed_extra') colNamesSet.add(k); });
   }
   const colNames = Array.from(colNamesSet);
 
@@ -281,7 +302,8 @@ export async function parseUploadedFile(file: File): Promise<DatasetAnalysis> {
     return new Promise((resolve, reject) => {
       Papa.parse(text, {
         header: true,
-        skipEmptyLines: true,
+        skipEmptyLines: 'greedy',
+        transformHeader: (h: string) => h.trim(),
         complete: (results) => {
           try {
             const parsed = analyzeDataArray(results.data as Record<string, any>[], fileName, fileSizeStr);
@@ -298,10 +320,10 @@ export async function parseUploadedFile(file: File): Promise<DatasetAnalysis> {
   } else if (extension === 'xlsx' || extension === 'xls') {
     const XLSX = await import('xlsx');
     const arrayBuffer = await file.arrayBuffer();
-    const workbook = XLSX.read(arrayBuffer, { type: 'array' });
+    const workbook = XLSX.read(arrayBuffer, { type: 'array', cellDates: true });
     const firstSheetName = workbook.SheetNames[0];
     const worksheet = workbook.Sheets[firstSheetName];
-    const jsonData = XLSX.utils.sheet_to_json(worksheet) as Record<string, any>[];
+    const jsonData = XLSX.utils.sheet_to_json(worksheet, { defval: null }) as Record<string, any>[];
     return analyzeDataArray(jsonData, fileName, fileSizeStr);
   } else if (extension === 'json') {
     const text = await file.text();
@@ -375,18 +397,20 @@ export function executeDataCleaning(
       const cleanedRow = { ...row };
       Object.keys(cleanedRow).forEach(colName => {
         const val = cleanedRow[colName];
-        const isNull = val === null || val === undefined || val === '' || (typeof val === 'number' && isNaN(val));
+        const isNull = isMissingValue(val);
 
         if (isNull) {
-          missingValuesImputed++;
           const colInfo = colSummaryMap.get(colName);
-          if (colInfo?.type === 'numeric' && colInfo.mean !== undefined) {
-            cleanedRow[colName] = colInfo.mean;
+          if (colInfo?.type === 'numeric' && colInfo.median !== undefined) {
+            cleanedRow[colName] = colInfo.median; // median resists outliers, unlike mean
+            missingValuesImputed++;
           } else if (colInfo?.topCategories && colInfo.topCategories.length > 0) {
             cleanedRow[colName] = colInfo.topCategories[0].value;
-          } else {
+            missingValuesImputed++;
+          } else if (colInfo?.type !== 'datetime') {
             cleanedRow[colName] = 'Unknown';
-          }
+            missingValuesImputed++;
+          } // datetime: leave missing rather than inventing a date
         }
       });
       return cleanedRow;
@@ -399,7 +423,7 @@ export function executeDataCleaning(
     const deduplicatedRows: Record<string, any>[] = [];
 
     rows.forEach(row => {
-      const rowKey = Object.values(row).join('|');
+      const rowKey = JSON.stringify(Object.keys(row).sort().map(k => [k, isMissingValue(row[k]) ? null : typeof row[k] + ':' + String(row[k]).trim()]));
       if (!seen.has(rowKey)) {
         seen.add(rowKey);
         deduplicatedRows.push(row);
@@ -411,31 +435,18 @@ export function executeDataCleaning(
     rows = deduplicatedRows;
   }
 
-  // 5. Remove Extreme Outliers (>3 Std Dev)
+  // 5. Remove Extreme Outliers (IQR rule, robust to skew; missing values are kept, not treated as 0)
   if (options.removeOutliers) {
-    const numericCols = columns.filter(c => c.type === 'numeric' && !c.isIdColumn && c.mean !== undefined);
-    
+    const numericCols = columns.filter(c => c.type === 'numeric' && !c.isIdColumn && c.q1 !== undefined && c.q3 !== undefined);
     if (numericCols.length > 0) {
-      // Calculate standard deviation for each numeric column
-      const stdDevMap: Record<string, { mean: number; stdDev: number }> = {};
-      numericCols.forEach(col => {
-        const vals = rows.map(r => Number(r[col.name])).filter(n => !isNaN(n));
-        const mean = col.mean || (vals.reduce((a, b) => a + b, 0) / vals.length);
-        const variance = vals.reduce((acc, v) => acc + Math.pow(v - mean, 2), 0) / vals.length;
-        stdDevMap[col.name] = { mean, stdDev: Math.sqrt(variance) };
-      });
-
       const initialCount = rows.length;
-      rows = rows.filter(row => {
-        return numericCols.every(col => {
-          const val = Number(row[col.name]);
-          if (isNaN(val)) return true;
-          const { mean, stdDev } = stdDevMap[col.name];
-          if (stdDev === 0) return true;
-          return Math.abs(val - mean) <= 3 * stdDev;
-        });
-      });
-
+      rows = rows.filter(row => numericCols.every(col => {
+        const val = parseNumericValue(row[col.name]);
+        if (val === null) return true;
+        const iqr = col.q3! - col.q1!;
+        if (iqr === 0) return true;
+        return val >= col.q1! - 1.5 * iqr && val <= col.q3! + 1.5 * iqr;
+      }));
       outliersRemoved = initialCount - rows.length;
     }
   }
@@ -482,11 +493,9 @@ export function computeCorrelationMatrix(columns: ColumnSummary[], data: Record<
       // Collect valid numeric pairs
       const pairs: [number, number][] = [];
       data.forEach(r => {
-        const valA = Number(r[colA]);
-        const valB = Number(r[colB]);
-        if (!isNaN(valA) && !isNaN(valB)) {
-          pairs.push([valA, valB]);
-        }
+        const valA = parseNumericValue(r[colA]);
+        const valB = parseNumericValue(r[colB]);
+        if (valA !== null && valB !== null) pairs.push([valA, valB]); // missing is excluded, never 0
       });
 
       if (pairs.length < 3) {
@@ -510,7 +519,7 @@ export function computeCorrelationMatrix(columns: ColumnSummary[], data: Record<
       });
 
       const den = Math.sqrt(denA * denB);
-      const r = den === 0 ? 0 : Number((num / den).toFixed(2));
+      const r = den === 0 ? 0 : Number(Math.max(-1, Math.min(1, num / den)).toFixed(3));
       cells.push({ colA, colB, coefficient: r });
     }
   }

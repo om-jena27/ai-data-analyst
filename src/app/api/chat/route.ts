@@ -47,12 +47,16 @@ export async function POST(req: NextRequest) {
 Dataset Summary:
 - File Name: ${datasetSummary.fileName}
 - Rows: ${datasetSummary.rowCount}, Columns: ${datasetSummary.columnCount}
-- Columns Metadata: ${JSON.stringify(datasetSummary.columns.map((c: any) => ({ name: c.name, type: c.type, mean: c.mean, sum: c.sum, topCategories: c.topCategories })))}
-- Sample Data (First 5 rows): ${JSON.stringify(datasetSummary.sampleData?.slice(0, 5) || [])}
+- Columns Metadata (computed from ALL rows): ${JSON.stringify(datasetSummary.columns.map((c: any) => ({ name: c.name, type: c.type, nullCount: c.nullCount, uniqueCount: c.uniqueCount, min: c.min, max: c.max, mean: c.mean, median: c.median, sum: c.sum, topCategories: c.topCategories })))}
+- Sample Data (First 5 rows, illustrative only — never compute totals from these): ${JSON.stringify(datasetSummary.sampleData?.slice(0, 5) || [])}
+- Locally computed answer from the full dataset (authoritative numbers): ${datasetSummary.localComputedAnswer || 'none'}
+- Locally computed chart data: ${JSON.stringify(datasetSummary.localComputedChart || null)}
 
 User Question: "${query}"
 
 Guidelines:
+- GROUNDING: Use ONLY numbers from Columns Metadata and the locally computed answer above. Never invent, estimate or extrapolate a statistic, total, percentage or chart value that is not supplied. If the question needs a number that is not supplied, say it cannot be computed from the summary provided instead of guessing.
+- If you include a chart, copy its data exactly from the locally computed chart data; do not create new values.
 - Provide a clear, structured, and professional analysis with bullet points or key stats.
 - If relevant to the user query, you may include visual chart data or table breakdowns. If so, include a single JSON block at the end of your response formatted exactly like this:
 \`\`\`json

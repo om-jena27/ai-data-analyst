@@ -4,6 +4,7 @@ import React, { useMemo } from 'react';
 import dynamic from 'next/dynamic';
 import { useData } from '@/context/DataContext';
 import { DynamicChartData } from '@/lib/types';
+import { parseNumericValue, parseDateValue, isMissingValue } from '@/lib/dataProcessor';
 import { BarChart3, Filter, X, MousePointerClick } from 'lucide-react';
 
 const DynamicChart = dynamic(
@@ -59,8 +60,9 @@ export const DashboardGrid: React.FC = () => {
 
       const grouped: Record<string, number> = {};
       data.forEach(row => {
-        const k = String(row[catCol.name] || 'Unknown');
-        const v = Number(row[numCol.name]) || 0;
+        const v = parseNumericValue(row[numCol.name]);
+        if (v === null) return;
+        const k = isMissingValue(row[catCol.name]) ? 'Unknown' : String(row[catCol.name]).trim();
         grouped[k] = (grouped[k] || 0) + v;
       });
 
@@ -69,7 +71,7 @@ export const DashboardGrid: React.FC = () => {
         .slice(0, 10)
         .map(([name, value]) => ({
           [catCol.name]: name,
-          [numCol.name]: Math.round(value)
+          [numCol.name]: Number(value.toFixed(2))
         }));
 
       generatedCharts.push({
@@ -112,17 +114,35 @@ export const DashboardGrid: React.FC = () => {
       const numCol = numericCols[0];
       const tCol = dateCol || catCols[0] || labelCol;
 
-      const chartData = data
-        .slice(0, 30)
-        .map((row, idx) => ({
-          [tCol.name]: String(row[tCol.name] || `Row #${idx + 1}`),
-          [numCol.name]: Number(row[numCol.name]) || 0
-        }));
+      const byPeriod = new Map<string, { t: number; total: number }>();
+      data.forEach((row, idx) => {
+        const v = parseNumericValue(row[numCol.name]);
+        if (v === null) return;
+        const ts = dateCol ? parseDateValue(row[tCol.name], true) : null;
+        const key = ts !== null ? new Date(ts).toISOString().slice(0, 10)
+          : isMissingValue(row[tCol.name]) ? `Row #${idx + 1}` : String(row[tCol.name]).trim();
+        const cur = byPeriod.get(key) || { t: ts ?? idx, total: 0 };
+        cur.total += v; byPeriod.set(key, cur);
+      });
+      let periodEntries = [...byPeriod.entries()].sort((a, b) => a[1].t - b[1].t);
+      if (dateCol && periodEntries.length > 60) {
+        const byMonth = new Map<string, { t: number; total: number }>();
+        periodEntries.forEach(([k, v]) => {
+          const mk = k.slice(0, 7);
+          const cur = byMonth.get(mk) || { t: v.t, total: 0 };
+          cur.total += v.total; byMonth.set(mk, cur);
+        });
+        periodEntries = [...byMonth.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+      }
+      const chartData = periodEntries.map(([k, v]) => ({
+        [tCol.name]: k,
+        [numCol.name]: Number(v.total.toFixed(2))
+      }));
 
       generatedCharts.push({
         type: dateCol ? 'line' : 'area',
-        title: `${numCol.name} Trend & Sequential Progression`,
-        description: `Sequential movement of ${numCol.name} across records.`,
+        title: dateCol ? `Total ${numCol.name} over ${tCol.name}` : `${numCol.name} by ${tCol.name}`,
+        description: `Summed ${numCol.name} per ${dateCol ? 'period, chronological' : 'category'}; missing values excluded.`,
         xAxisKey: tCol.name,
         yAxisKey: numCol.name,
         data: chartData
@@ -133,10 +153,13 @@ export const DashboardGrid: React.FC = () => {
     const firstCat = catCols[0];
     if (firstCat && firstCat.topCategories && firstCat.topCategories.length > 0) {
       const topCats = firstCat.topCategories;
+      const shownCount = topCats.reduce((acc, c) => acc + c.count, 0);
+      const otherCount = Math.max(0, (data.length - firstCat.nullCount) - shownCount);
       const chartData = topCats.map(c => ({
         name: c.value,
         count: c.count
       }));
+      if (otherCount > 0) chartData.push({ name: 'Other', count: otherCount });
 
       generatedCharts.push({
         type: 'pie',
@@ -154,12 +177,13 @@ export const DashboardGrid: React.FC = () => {
       const colY = numericCols[1];
 
       const chartData = data
-        .filter(r => r[colX.name] !== undefined && r[colY.name] !== undefined)
-        .slice(0, 40)
-        .map(r => ({
-          [colX.name]: Number(r[colX.name]) || 0,
-          [colY.name]: Number(r[colY.name]) || 0,
-          name: String(r[labelCol.name] || 'Record')
+        .map(r => ({ r, x: parseNumericValue(r[colX.name]), y: parseNumericValue(r[colY.name]) }))
+        .filter((d): d is { r: Record<string, any>; x: number; y: number } => d.x !== null && d.y !== null)
+        .slice(0, 200)
+        .map(({ r, x, y }) => ({
+          [colX.name]: x,
+          [colY.name]: y,
+          name: isMissingValue(r[labelCol.name]) ? 'Record' : String(r[labelCol.name])
         }));
 
       generatedCharts.push({
@@ -200,11 +224,20 @@ export const DashboardGrid: React.FC = () => {
       const col1 = numericCols[0];
       const col2 = numericCols[1];
 
-      const chartData = data.slice(0, 8).map(row => ({
-        [catCol.name]: String(row[catCol.name] || 'N/A'),
-        [col1.name]: Number(row[col1.name]) || 0,
-        [col2.name]: Number(row[col2.name]) || 0
-      }));
+      const groupedDual: Record<string, { a: number; b: number }> = {};
+      data.forEach(row => {
+        const k = isMissingValue(row[catCol.name]) ? 'Unknown' : String(row[catCol.name]).trim();
+        groupedDual[k] = groupedDual[k] || { a: 0, b: 0 };
+        const va = parseNumericValue(row[col1.name]); if (va !== null) groupedDual[k].a += va;
+        const vb = parseNumericValue(row[col2.name]); if (vb !== null) groupedDual[k].b += vb;
+      });
+      const chartData = Object.entries(groupedDual)
+        .sort((x, y) => y[1].a - x[1].a).slice(0, 8)
+        .map(([k, v]) => ({
+          [catCol.name]: k,
+          [col1.name]: Number(v.a.toFixed(2)),
+          [col2.name]: Number(v.b.toFixed(2))
+        }));
 
       generatedCharts.push({
         type: 'composed',
@@ -221,10 +254,19 @@ export const DashboardGrid: React.FC = () => {
       const catCol = catCols[0];
       const numCol = numericCols[0];
 
-      const chartData = data.slice(0, 6).map(row => ({
-        [catCol.name]: String(row[catCol.name] || 'N/A'),
-        [numCol.name]: Number(row[numCol.name]) || 0
-      }));
+      const groupedRadar: Record<string, number> = {};
+      data.forEach(row => {
+        const v = parseNumericValue(row[numCol.name]);
+        if (v === null) return;
+        const k = isMissingValue(row[catCol.name]) ? 'Unknown' : String(row[catCol.name]).trim();
+        groupedRadar[k] = (groupedRadar[k] || 0) + v;
+      });
+      const chartData = Object.entries(groupedRadar)
+        .sort((x, y) => y[1] - x[1]).slice(0, 6)
+        .map(([k, v]) => ({
+          [catCol.name]: k,
+          [numCol.name]: Number(v.toFixed(2))
+        }));
 
       generatedCharts.push({
         type: 'radar',
@@ -241,14 +283,14 @@ export const DashboardGrid: React.FC = () => {
       const numCol = numericCols[0];
       const nameCol = labelCol;
 
-      const sample = data.length > 20000 ? data.slice(0, 20000) : data;
-      const topRecords = [...sample]
-        .filter(r => r[numCol.name] !== undefined)
-        .sort((a, b) => Number(b[numCol.name]) - Number(a[numCol.name]))
+      const topRecords = data
+        .map(r => ({ r, v: parseNumericValue(r[numCol.name]) }))
+        .filter((d): d is { r: Record<string, any>; v: number } => d.v !== null)
+        .sort((a, b) => b.v - a.v)
         .slice(0, 5)
-        .map(r => ({
-          [nameCol.name]: String(r[nameCol.name] || 'Record'),
-          [numCol.name]: Number(r[numCol.name]) || 0
+        .map(({ r, v }) => ({
+          [nameCol.name]: isMissingValue(r[nameCol.name]) ? 'Record' : String(r[nameCol.name]),
+          [numCol.name]: v
         }));
 
       generatedCharts.push({

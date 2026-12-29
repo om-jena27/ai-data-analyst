@@ -1,4 +1,5 @@
 import { ChatMessage, DatasetAnalysis, DynamicChartData } from './types';
+import { parseNumericValue, parseDateValue, isMissingValue } from './dataProcessor';
 
 /**
  * Smart Client-Side NLP Data Query Engine
@@ -16,12 +17,20 @@ export function queryDatasetLocally(userQuery: string, dataset: DatasetAnalysis)
   const dateCol = columns.find(c => c.type === 'datetime');
 
   // Helper to find column mentioned in query
+  // Whole-word / whole-phrase match (so "average" does not match an "Age" column),
+  // longest column name first so "Revenue Total" beats "Revenue".
   const findMentionedCol = (cols: typeof columns) => {
-    return cols.find(c => queryLower.includes(c.name.toLowerCase()));
+    const norm = (t: string) => ' ' + t.toLowerCase().replace(/[_-]+/g, ' ').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ') + ' ';
+    const q = norm(queryLower);
+    return [...cols].sort((a, b) => b.name.length - a.name.length)
+      .find(c => q.includes(norm(c.name)));
   };
 
   const mentionedNumCol = findMentionedCol(numericCols) || numericCols[0];
-  const mentionedCatCol = findMentionedCol(catCols) || catCols[0];
+  // Only group by a category the user actually asked about ("by region", "per category", named column)
+  const explicitCatCol = findMentionedCol(catCols);
+  const wantsBreakdown = /\b(by|per|breakdown|group|each)\b/.test(queryLower);
+  const mentionedCatCol = explicitCatCol || (wantsBreakdown ? catCols[0] : undefined);
 
   // 1. Total / Sum Queries ("total revenue", "sum of profit", "how much total")
   if (queryLower.includes('total') || queryLower.includes('sum') || queryLower.includes('overall')) {
@@ -33,8 +42,9 @@ export function queryDatasetLocally(userQuery: string, dataset: DatasetAnalysis)
       if (mentionedCatCol && numCol) {
         const grouped: Record<string, number> = {};
         data.forEach(row => {
-          const key = String(row[mentionedCatCol.name] || 'Unknown');
-          const val = Number(row[numCol.name]) || 0;
+          const val = parseNumericValue(row[numCol.name]);
+          if (val === null) return; // missing excluded, not 0
+          const key = isMissingValue(row[mentionedCatCol.name]) ? 'Unknown' : String(row[mentionedCatCol.name]).trim();
           grouped[key] = (grouped[key] || 0) + val;
         });
 
@@ -43,7 +53,7 @@ export function queryDatasetLocally(userQuery: string, dataset: DatasetAnalysis)
           .slice(0, 10)
           .map(([name, value]) => ({
             [mentionedCatCol.name]: name,
-            [numCol.name]: Math.round(value)
+            [numCol.name]: Number(value.toFixed(2))
           }));
 
         return {
@@ -76,18 +86,20 @@ export function queryDatasetLocally(userQuery: string, dataset: DatasetAnalysis)
         const groupedSums: Record<string, number> = {};
         const groupedCounts: Record<string, number> = {};
         data.forEach(row => {
-          const key = String(row[mentionedCatCol.name] || 'Unknown');
-          const val = Number(row[numCol.name]) || 0;
+          const val = parseNumericValue(row[numCol.name]);
+          if (val === null) return; // missing must not dilute the average
+          const key = isMissingValue(row[mentionedCatCol.name]) ? 'Unknown' : String(row[mentionedCatCol.name]).trim();
           groupedSums[key] = (groupedSums[key] || 0) + val;
           groupedCounts[key] = (groupedCounts[key] || 0) + 1;
         });
 
         const chartData = Object.keys(groupedSums)
-          .slice(0, 10)
           .map(key => ({
             [mentionedCatCol.name]: key,
             [`Avg_${numCol.name}`]: Number((groupedSums[key] / groupedCounts[key]).toFixed(2))
-          }));
+          }))
+          .sort((a, b) => (b[`Avg_${numCol.name}`] as number) - (a[`Avg_${numCol.name}`] as number))
+          .slice(0, 10);
 
         return {
           text: `The overall average **${numCol.name}** is **${numCol.mean}**.\n\nBelow is the average **${numCol.name}** broken down by **${mentionedCatCol.name}**:`,
@@ -113,15 +125,15 @@ export function queryDatasetLocally(userQuery: string, dataset: DatasetAnalysis)
     const catCol = findMentionedCol(catCols) || catCols[0] || columns[0];
 
     if (numCol) {
-      const sample = data.length > 20000 ? data.slice(0, 20000) : data;
-      const sortedRows = [...sample]
-        .filter(r => r[numCol.name] !== null && r[numCol.name] !== undefined)
-        .sort((a, b) => Number(b[numCol.name]) - Number(a[numCol.name]))
+      const sortedRows = data
+        .map(r => ({ r, v: parseNumericValue(r[numCol.name]) }))
+        .filter((x): x is { r: Record<string, any>; v: number } => x.v !== null)
+        .sort((a, b) => b.v - a.v)
         .slice(0, 5);
 
-      const chartData = sortedRows.map(r => ({
-        [catCol.name]: String(r[catCol.name] || 'N/A'),
-        [numCol.name]: Number(r[numCol.name])
+      const chartData = sortedRows.map(({ r, v }) => ({
+        [catCol.name]: isMissingValue(r[catCol.name]) ? 'N/A' : String(r[catCol.name]),
+        [numCol.name]: v
       }));
 
       return {
@@ -135,7 +147,7 @@ export function queryDatasetLocally(userQuery: string, dataset: DatasetAnalysis)
         },
         table: {
           headers: [catCol.name, numCol.name],
-          rows: sortedRows.map(r => [r[catCol.name], r[numCol.name]])
+          rows: sortedRows.map(({ r, v }) => [r[catCol.name], v])
         }
       };
     }
@@ -146,19 +158,45 @@ export function queryDatasetLocally(userQuery: string, dataset: DatasetAnalysis)
     const tCol = dateCol || catCols[0];
     const numCol = mentionedNumCol || numericCols[0];
 
-    const sortedData = [...data]
-      .filter(r => r[tCol.name] !== undefined)
-      .slice(0, 30)
-      .map(r => ({
-        [tCol.name]: String(r[tCol.name]),
-        [numCol.name]: Number(r[numCol.name]) || 0
-      }));
+    // Aggregate by period and sort chronologically (never raw first-30 rows)
+    const byPeriod = new Map<string, { t: number; total: number }>();
+    const monthly = queryLower.includes('month');
+    data.forEach(r => {
+      const val = parseNumericValue(r[numCol.name]);
+      if (val === null) return;
+      const ts = parseDateValue(r[tCol.name], true);
+      if (ts !== null) {
+        const d = new Date(ts);
+        const key = monthly || !dateCol ? d.toISOString().slice(0, 7) : d.toISOString().slice(0, 10);
+        const cur = byPeriod.get(key) || { t: ts, total: 0 };
+        cur.total += val; byPeriod.set(key, cur);
+      } else if (!dateCol && !isMissingValue(r[tCol.name])) {
+        const key = String(r[tCol.name]).trim();
+        const cur = byPeriod.get(key) || { t: 0, total: 0 };
+        cur.total += val; byPeriod.set(key, cur);
+      }
+    });
+    // If daily periods are too many to read, roll up to months
+    let entries = [...byPeriod.entries()].sort((x, y) => x[1].t - y[1].t || x[0].localeCompare(y[0]));
+    if (dateCol && !monthly && entries.length > 60) {
+      const byMonth = new Map<string, { t: number; total: number }>();
+      entries.forEach(([k, v]) => {
+        const mk = k.slice(0, 7);
+        const cur = byMonth.get(mk) || { t: v.t, total: 0 };
+        cur.total += v.total; byMonth.set(mk, cur);
+      });
+      entries = [...byMonth.entries()].sort((x, y) => x[0].localeCompare(y[0]));
+    }
+    const sortedData = entries.map(([k, v]) => ({
+      [tCol.name]: k,
+      [numCol.name]: Number(v.total.toFixed(2))
+    }));
 
     return {
-      text: `Analyzed temporal trend for **${numCol.name}** over **${tCol.name}**:`,
+      text: `Total **${numCol.name}** per period over **${tCol.name}** (chronological, missing values excluded):`,
       chart: {
         type: 'line',
-        title: `${numCol.name} Trend over ${tCol.name}`,
+        title: `Total ${numCol.name} over ${tCol.name}`,
         xAxisKey: tCol.name,
         yAxisKey: numCol.name,
         data: sortedData
@@ -170,10 +208,13 @@ export function queryDatasetLocally(userQuery: string, dataset: DatasetAnalysis)
   if (queryLower.includes('distribution') || queryLower.includes('pie') || queryLower.includes('breakdown') || queryLower.includes('share')) {
     const catCol = mentionedCatCol || catCols[0];
     if (catCol && catCol.topCategories) {
+      const shown = catCol.topCategories.reduce((acc, c) => acc + c.count, 0);
+      const otherCount = Math.max(0, (rowCount - catCol.nullCount) - shown);
       const chartData = catCol.topCategories.map(c => ({
         name: c.value,
         value: c.count
       }));
+      if (otherCount > 0) chartData.push({ name: 'Other', value: otherCount });
 
       return {
         text: `Distribution of records across **${catCol.name}**:`,
@@ -219,6 +260,7 @@ export async function askAiAnalyst(
 ): Promise<ChatMessage> {
   const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
+  const localComputed = queryDatasetLocally(userQuery, dataset);
   try {
     const response = await fetch('/api/chat', {
       method: 'POST',
@@ -230,7 +272,9 @@ export async function askAiAnalyst(
           rowCount: dataset.rowCount,
           columnCount: dataset.columnCount,
           columns: dataset.columns,
-          sampleData: dataset.data.slice(0, 10)
+          sampleData: dataset.data.slice(0, 10),
+          localComputedAnswer: localComputed.text,
+          localComputedChart: localComputed.chart || null
         },
         apiKey: apiKey || undefined,
         provider: provider || 'auto',
@@ -255,7 +299,7 @@ export async function askAiAnalyst(
 
     // If API key was provided but request returned an error, alert user
     if (apiKey && json.error) {
-      const localResult = queryDatasetLocally(userQuery, dataset);
+      const localResult = localComputed;
       return {
         id: `msg-${Date.now()}`,
         sender: 'ai',
@@ -270,7 +314,7 @@ export async function askAiAnalyst(
   }
 
   // Fallback to client-side smart engine
-  const localResult = queryDatasetLocally(userQuery, dataset);
+  const localResult = localComputed;
   return {
     id: `msg-${Date.now()}`,
     sender: 'ai',

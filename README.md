@@ -119,3 +119,10 @@ ai-data-analyst/
 ## 📄 License
 
 This project is licensed under the [MIT License](LICENSE).
+
+## Accuracy notes
+
+- Numeric cells are parsed as displayed (`₹1,20,000`, `$1,200.50`, `(500)`, `12%`, `1.2k`); missing markers (`''`, `NA`, `N/A`, `null`, `-`) are excluded from sums, averages, correlations and charts — never counted as 0. Example: average of `[100, missing, 300]` is **200**, not 133.33.
+- Unique counts, top categories and medians are exact over all rows (no sampling/estimation). Outliers use the 1.5×IQR rule; missing numeric values are imputed with the median.
+- Trend charts aggregate by period in chronological order; distribution charts include an "Other" slice so shares sum to 100%.
+- AI chat answers are grounded in statistics computed locally from the full dataset; the model is instructed not to invent numbers.
